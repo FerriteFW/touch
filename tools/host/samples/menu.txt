@@ -1,0 +1,16 @@
+screen Menu "Menu" title="Radio"
+state frame=0 ago=100 dark=0 locked=0 active=B keyed=- remote=0 mode=off fm=0 leave=0 theme=0
+bar lock=0 scan=1 watch=0 inbox=0 alert=0 gps=fix bt_on=0 bt=0 supply=12100 tier=1 dry=0 lpm=0 vox=0 clock=09:41 utc=0 call=""
+row 1 "Squelch" "3"
+row 2 "Step" "12.5 kHz"
+row 3 "Power" "No TX" grey
+row 4 "Tone" "88.5" sel
+row 5 "Display" ""
+row 6 "Backlight" "Auto"
+row 7 "Beep" "On"
+row 8 "Bluetooth" "Off"
+row 9 "APRS" ""
+row 10 "GPS" "On"
+row 11 "About" ""
+hints "OK" "Select" "EXIT" "Back" "^v" "Move"
+toast "Saved" "Tone 88.5 Hz"

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# rm08head developer entry point.
+#   ./head build [headless]      build in Espressif's IDF container (nothing installed on the host); headless:
+#                                the no-screen board, into build-headless/
+#   ./head flash [PORT]          first flash over the USB-C cable (esptool via uvx); then:
+#   ./head monitor [PORT]        serial log (type: wifi <ssid> <password>)
+#   ./head ota | info | log [--prev] | tail | reboot | coredump | wifi SSID PASS   (over Wi-Fi: tools/head.py)
+#   ./head release VERSION       clean release build (no secrets) + the setup image -> dist/VERSION/ for the web loader
+set -euo pipefail
+cd "$(dirname "$0")"
+IDF_IMAGE=${IDF_IMAGE:-espressif/idf:v5.5.2}
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/rm08head
+# Default: the P4's own USB-Serial/JTAG port, found by name (never just "the first ttyACM": other devices may be
+# plugged in). $RM08HEAD_PORT or an argument picks one; with two Espressif boards plugged in, say which.
+port() {
+    [ -n "${1:-}" ] && { echo "$1"; return; }
+    [ -n "${RM08HEAD_PORT:-}" ] && { echo "$RM08HEAD_PORT"; return; }
+    local p=(/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00)
+    [ -e "${p[0]}" ] || { echo "no Espressif USB-Serial/JTAG port found" >&2; exit 1; }
+    [ ${#p[@]} -eq 1 ] || { echo "several Espressif ports: set RM08HEAD_PORT" >&2; exit 1; }
+    readlink -f "${p[0]}"
+}
+idf() { idf_in . idf.py "$@"; }
+idf_in() { # run in the IDF container, in a folder of the project
+    local dir=$1; shift
+    mkdir -p "$CACHE"
+    docker run --rm $([ -t 1 ] && echo -t) -v "$PWD":/project -w "/project/$dir" -v "$CACHE":/cache \
+        -e HOME=/cache -e IDF_COMPONENT_CACHE_PATH=/cache/components -u "$(id -u):$(id -g)" \
+        "$IDF_IMAGE" "$@"
+}
+cmd=${1:-build}; shift || true
+case "$cmd" in
+    build)  # the Rust first (Ferrite's crates, on this machine), then the firmware; touch: a fresh version stamp
+        (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=8 \
+            cargo build --release --target riscv32imafc-unknown-none-elf --quiet) || exit 1
+        touch CMakeLists.txt
+        if [ "${1:-}" = headless ]; then  # another board: its own build folder and settings (boards/*.defaults)
+            b=$1; shift
+            idf -B "build-$b" -D SDKCONFIG="build-$b/sdkconfig" -D BOARD="$b" build "$@"
+        else
+            idf build "$@"
+        fi ;;
+    idf) idf "$@" ;;
+    release) # a release: nothing from secrets/, a fixed version, both images, the loader's merged image
+        v=${1:?usage: ./head release VERSION   (e.g. 0.1.0)}
+        [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]] || { echo "version like 0.1.0 or 0.1.0-beta.1"; exit 1; }
+        (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=8 \
+            cargo build --release --target riscv32imafc-unknown-none-elf --quiet) || exit 1
+        rm -rf build-release setup/build-release
+        idf_in . idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig -D RELEASE_VERSION="$v" build
+        idf_in setup idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig -D RELEASE_VERSION="$v" \
+            set-target esp32p4 build
+        python3 tools/release.py "$v" ;;
+    flash)
+        p=$(port "${1:-}"); echo "flashing over $p"
+        (cd build && uvx esptool --chip esp32p4 -p "$p" -b 921600 --before default_reset --after hard_reset \
+            write_flash @flash_args) ;;
+    monitor)
+        p=$(port "${1:-}")
+        uvx --from pyserial python -m serial.tools.miniterm --raw --eol LF "$p" 115200 ;;
+    chip)
+        p=$(port "${1:-}"); uvx esptool -p "$p" chip_id; uvx esptool -p "$p" flash_id ;;
+    *) exec python3 tools/head.py "$cmd" "$@" ;;
+esac

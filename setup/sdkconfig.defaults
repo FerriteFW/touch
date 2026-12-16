@@ -1,0 +1,57 @@
+CONFIG_IDF_TARGET="esp32p4"
+# Guition's P4 panels carry pre-v3 silicon (espcontrol builds them as engineering samples).
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+
+# OTA: a new image must prove itself (Wi-Fi up, web server up) or the bootloader rolls back.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=n
+
+# A crash leaves a core dump in flash; tools/head.py coredump fetches and decodes it.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_SHA256=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+# Wi-Fi lives on the ESP32-C6 over SDIO (esp_hosted + esp_wifi_remote).
+CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+CONFIG_LOG_TIMESTAMP_SOURCE_SYSTEM=y
+
+# As ESPHome's esp32_hosted on these panels: no hosted mempool (its static pool assert-fails at boot), tasks in PSRAM.
+CONFIG_ESP_HOSTED_USE_MEMPOOL=n
+CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+# The console is the P4's own USB-Serial/JTAG port (the USB-C we flash through).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# espcontrol runs the V2 panel's C6 link at 10 MHz (V1: 20 MHz).
+CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=10000
+
+# The RM-08 mirror build's configuration descriptor is 280 bytes (HID + UAC1 + CDC); the default 256 refuses it.
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=6144
+
+# https (web.c, tls.c): the browser's mic needs a secure page. TLS buffers in PSRAM; more sockets for two servers.
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# The setup image (setup/): the partition table of the main firmware, one level up
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"

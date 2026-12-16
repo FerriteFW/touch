@@ -1,0 +1,8 @@
+  | screen Home "Home" title=""
+  | state frame=0 ago=16400 dark=0 locked=0 active=B keyed=- remote=0 mode=off fm=0 leave=0 theme=0
+  | bar lock=0 scan=0 watch=0 inbox=0 alert=0 gps=off bt_on=0 bt=0 supply=13800 tier=0 dry=0 lpm=0 vox=0 spk=0 mcu=0 switches=0 held_us=0 why=0 clock=14:32 utc=0 call=""
+  | card A active=0 head="VFO · VHF" state="off" freq=146.52000 name="" mode="AM" tone="D023I*" shift="SPLIT" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot
+  | card B active=1 head="012 · Repeaters" state="rx" freq=443.47500 name="Club repeater" mode="FM" tone="" shift="" power="No TX" s="S9+20" meter=18 rx=1 scan=0 kind=slot
+  | card C active=0 head="VFO · Airband" state="off" freq=118.95000 name="" mode="AM" tone="" shift="" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot
+  | hints "Hold ABC" "Edit" "OK" "Quick" "<>" "Band"
+> ui keys

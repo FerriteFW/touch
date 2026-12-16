@@ -1,0 +1,88 @@
+#pragma once
+/* The RM-08 on the P4's high-speed USB port (we are the host): Ferrite's HID interface (2E3C:5745, interface 0,
+ * 64-byte 0xF0 reports), the handshake, and the screen mirror (LINK-80) drawn 2x on the panel.
+ * On its own the head sends only HANDSHAKE, SCREEN and the link's HELLO/KEY (allowlisted, never PTT). While Ferrite
+ * Console holds the radio through the relay (web.c /bridge), Console's reports go through as they are: that is how
+ * Console updates the radio's firmware from anywhere on the network. */
+void radio_start(void);
+const char *radio_status(void);
+#include <stdint.h>
+/* The decoded radio screen, RGB565 (NULL before radio_start). */
+const uint16_t *radio_mirror(int *w, int *h);
+#include <stdbool.h>
+bool radio_connected(void);       /* a Ferrite session is open */
+int radio_theme(void);            /* the radio's theme (0 7 1): 0 dark, 1 daylight, 2 night red, 3 cyberpunk; -1 unknown */
+void radio_key(int code, bool long_press); /* a face key (buttons.h codes) */
+void radio_knob(int steps);
+/* debug: 0x100 = send the handshake again; 0..2 = send an 's' with that arg. */
+void radio_debug(int what);
+#include <stddef.h>
+void radio_audio_stats(char *out, size_t n);
+void radio_audio_enable(bool on); /* saved; applies at once */
+bool radio_audio_enabled(void);
+
+/* The Ferrite Console relay: whole 64-byte HID reports (ID 0xF0 first) both ways, as tools/bridge.py --hid. */
+typedef void (*radio_bridge_rx_t)(const uint8_t *report, size_t n);
+bool radio_bridge_start(radio_bridge_rx_t rx); /* false: no radio, or another client */
+void radio_bridge_stop(void);
+bool radio_bridge_send(const uint8_t *report, size_t n);
+bool radio_bridge_active(void);
+const char *radio_product(void); /* the USB product string, NULL without a radio */
+void web_bridge_device_gone(void); /* web.c: the radio dropped under the relay */
+unsigned radio_mirror_frame(void); /* counts redraws of the mirror */
+void radio_mirror_redraw(void); /* the whole mirror again (the UI coming back to the main page; display locked) */
+
+/* A firmware update Console runs through the relay, as the panel sees it pass */
+enum { UPD_NONE, UPD_ENTERING, UPD_SENDING, UPD_FINISHING, UPD_DONE, UPD_STOPPED };
+typedef struct { int phase; unsigned total, done; int64_t since_us; } radio_update_t;
+void radio_update_state(radio_update_t *u);
+bool radio_live_take(void); /* a new whole Live View or state record arrived since the last call */
+bool radio_live_ok(void);   /* the radio agreed to Live View in a dictionary we read */
+void radio_live_lock(void);   /* around any head-core Live View / state read (live.c) */
+void radio_live_unlock(void);
+void radio_live_untake(void); /* put the "new" flag back (not drawn yet) */
+
+/* counters for the Status tab and /status (read without locking: each value is a single word) */
+enum { MIRROR_OFF, MIRROR_HID, MIRROR_BULK };
+typedef struct {
+    int mirror;               /* MIRROR_*: how the screen comes now */
+    int hid_interval_ms;      /* the HID IN endpoint's polling interval (bInterval), 0 = no radio */
+    uint8_t ep_hid, ep_bulk;  /* ep_bulk 0: this radio has no bulk mirror interface */
+    uint32_t hid_bytes, bulk_bytes;
+    unsigned hid_ok, hid_bad, bulk_xfers, bulk_bad;
+    unsigned reports, lost, repeats, restarts; /* the HID mirror's sequence */
+    unsigned syncs, frames;   /* picture starts; redraws on the panel */
+    unsigned audio_packets, audio_bad, audio_markers; /* the radio's sound card */
+    bool audio_streaming;
+    unsigned bulk_recoveries; /* the bulk endpoint cleared after a failed transfer */
+} radio_stats_t;
+void radio_stats(radio_stats_t *s);
+
+/* the web live view: the mirror's changed areas since the last take (all: the whole picture), at most max of them.
+ * The pixels are radio_mirror()'s. */
+typedef struct { short x, y, w, h; } radio_rect_t;
+int radio_mirror_take(radio_rect_t *out, int max, bool all);
+
+/* CAT (net.c's rigctld, MCP): set a slot's VFO frequency (Hz, 0 = leave) and mode (0 FM, 1 NFM, 2 AM; -1 leave),
+ * optionally make it the active slot. Queued; false if no radio. */
+#include "head_core.h"
+bool radio_tune(int slot, uint32_t hz, int mode, bool make_active);
+bool radio_state(hc_state_t *st); /* the latest state record (asked for faster for a while after) */
+/* Remote PTT (LINK-20): keyed while refreshed (each call holds it hold_ms more, at most 3 s), dry only unless NVS
+ * head/ptt_rf; off at once with on=false. False and why if refused. */
+bool radio_ptt(bool on, int hold_ms, char *why, size_t n);
+bool radio_ptt_keyed(void);
+const char *radio_ptt_why(void); /* the radio's reason a key-up ended, "" none */
+bool radio_fw_too_old(void); /* the radio's Ferrite is older than 0.9.15, the minimum (from HELLO) */
+bool radio_ptt_rf(void);          /* real RF allowed (Settings, Remote); off: only while the radio says Dry TX */
+void radio_set_ptt_rf(bool on);   /* saved; set only on the panel itself */
+
+/* The radio's own speaker (link SPEAKER): off from the head, remembered by the panel and sent again while it's on;
+ * the receive stream to the panel keeps running. state: 1 off, 0 on, -1 unknown (an older radio says nothing). */
+void radio_speaker_off(bool off);
+bool radio_speaker_off_wanted(void);
+int radio_speaker_off_state(void);
+/* The head's mic to the transmitter (the sound card's OUT): 16 kHz mono s16le, pushed by web.c's /talk. Streamed
+ * while pushes keep coming (3 s); the radio plays it only during a remote key-up. */
+void radio_talk_push(const uint8_t *pcm, size_t n);
+bool radio_talk_ready(void);

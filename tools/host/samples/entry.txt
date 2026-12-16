@@ -1,0 +1,9 @@
+screen Entry "Frequency entry" title=""
+state frame=0 ago=100 dark=0 locked=0 active=A keyed=- remote=0 mode=off fm=0 leave=0 theme=0
+bar lock=0 scan=0 watch=0 inbox=0 alert=0 gps=fix bt_on=0 bt=0 supply=13800 tier=0 dry=1 lpm=0 vox=0 spk=0 mcu=0 switches=0 held_us=0 why=0 clock=14:32 utc=0 call=""
+entry "146.52" slot=A what="Frequency, MHz"
+row 0 "Band" "2 m"
+row 0 "Step" "5 kHz, on it"
+row 0 "Transmit" "Yes"
+help "" "After three digits the point comes by itself; * types it, and * again enters (52*525*)."
+hints "*/OK" "Go" "EXIT" "Delete"

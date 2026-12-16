@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ferrite Touch</title>
+<style>
+  :root {
+    --bg: #0B0D10; --panel: #14181D; --line: #232A32; --text: #E6EAEE; --sub: #9AA3AE; --dim: #5C6670;
+    --blue: #4DA3FF; --blue-hi: #9FD0FF; --good: #4CC38A; --warn: #E8B44C; --bad: #E5534B;
+    font: 15px/1.45 "Barlow Semi Condensed", "Barlow", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  header svg { width: 40px; height: 40px; flex: none; }
+  header .word { font-weight: 600; font-size: 26px; letter-spacing: .02em; }
+  header .sub { color: var(--sub); font-size: 24px; }
+  header .grow { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border-radius: 999px;
+          background: var(--panel); border: 1px solid var(--line); color: var(--sub); font-size: 14px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.blue { background: var(--blue); }
+  main { display: grid; grid-template-columns: auto minmax(0, 1fr) 360px; gap: 24px; padding: 24px; align-items: start; }
+  @media (max-width: 1250px) { main { grid-template-columns: auto minmax(0, 1fr); } aside { grid-column: 1 / -1; } }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } .keys { order: 2; } }
+  .keys { display: grid; grid-template-columns: repeat(6, 44px); gap: 10px; }
+  .keys button { grid-column: span 3; height: 64px; }
+  .keys button.third { grid-column: span 2; }
+  .keys .seg { grid-column: 1 / -1; display: flex; }
+  .keys .seg button { flex: 1; grid-column: auto; height: 40px; }
+  .keys.mic { grid-template-columns: repeat(12, 22px); }
+  .keys.mic button { grid-column: span 3; height: 52px; }
+  .keys.mic button.digit { grid-column: span 4; }
+  button { font: inherit; font-weight: 600; letter-spacing: .03em; color: var(--text); background: var(--panel);
+           border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--blue); }
+  button:active:not(:disabled), button.down { background: #1D3550; border-color: var(--blue-hi); }
+  button:disabled { color: var(--dim); cursor: default; }
+  button.small { padding: 7px 14px; font-size: 14px; }
+  .screen { position: relative; background: #000; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+            aspect-ratio: 4 / 3; max-width: 960px; }
+  .screen canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .screen .over { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px;
+                  background: rgba(11, 13, 16, .82); color: var(--sub); font-size: 18px; }
+  .screen .over b { color: var(--text); display: block; font-size: 22px; margin-bottom: 4px; }
+  .hint { color: var(--dim); font-size: 13px; margin-top: 10px; }
+  kbd { font: 12px ui-monospace, monospace; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; color: var(--sub); }
+  aside { display: grid; gap: 16px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  section h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--sub); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 14px; }
+  dt { color: var(--dim); } dd { margin: 0; overflow-wrap: anywhere; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  input[type=text], input[type=password] { font: 13px ui-monospace, monospace; background: var(--bg); color: var(--text);
+           border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; flex: 1; min-width: 0; }
+  input[type=range] { flex: 1; accent-color: var(--blue); }
+  section h3 { margin: 16px 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
+  section h3:first-of-type { margin-top: 4px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 7px 14px; font-size: 14px; }
+  .seg button.on { background: #1D3550; color: var(--blue-hi); }
+  .grid2 { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; margin-top: 8px;
+           font-size: 13px; color: var(--dim); }
+  .grid2[hidden] { display: none; }
+  .nets { list-style: none; margin: 8px 0 0; padding: 0; max-height: 200px; overflow: auto; font-size: 14px;
+          border: 1px solid var(--line); border-radius: 8px; }
+  .nets:empty { display: none; }
+  .nets li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 10px; cursor: pointer;
+             border-top: 1px solid var(--line); }
+  .nets li:first-child { border-top: 0; }
+  .nets li:hover { background: #1D3550; }
+  .nets li span { color: var(--dim); }
+  .msg { font-size: 13px; color: var(--sub); margin-top: 8px; min-height: 1em; }
+  code.url { display: block; font: 12.5px ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line);
+             border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; color: var(--blue-hi); }
+  p { margin: 6px 0; color: var(--sub); font-size: 14px; }
+  .bar { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; margin-top: 10px; display: none; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--blue); }
+  details summary { cursor: pointer; color: var(--sub); font-size: 14px; }
+  pre.log { font: 11.5px/1.4 ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+            padding: 8px; height: 260px; overflow: auto; white-space: pre-wrap; margin: 10px 0 0; color: var(--sub); }
+  a { color: var(--blue); }
+  .msg { font-size: 13px; color: var(--sub); min-height: 1.2em; margin-top: 8px; }
+  .msg.bad { color: var(--bad); } .msg.good { color: var(--good); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  header svg.busy g { animation: spin 1.6s linear infinite; transform-origin: 60px 60px; }
+</style>
+</head>
+<body>
+<header>
+  <svg id="logo" viewBox="0 0 120 120" aria-hidden="true">
+    <circle cx="60" cy="60" r="38" fill="none" stroke="#9AA3AE" stroke-width="16"/>
+    <g id="wind" stroke="#4DA3FF" stroke-width="5" stroke-linecap="round"></g>
+  </svg>
+  <span class="word">FERRITE</span><span class="sub">TOUCH</span>
+  <span class="grow"></span>
+  <span id="alerts" style="color:var(--warn);font-size:14px;margin-right:12px"></span>
+  <span class="pill"><span class="dot" id="rdot"></span><span id="rstat">connecting…</span></span>
+</header>
+
+<main>
+  <div class="keys" id="keys" aria-label="Radio keys">
+    <div class="seg" id="kset"><button id="ks0" class="on">Radio</button><button id="ks1">Mic</button></div>
+  </div>
+
+  <div>
+    <div class="screen">
+      <canvas id="scr" width="320" height="240"></canvas>
+      <div class="over" id="over"><div><b>No picture yet</b>waiting for the radio</div></div>
+    </div>
+    <div class="hint">Keys: <kbd>M</kbd> menu · <kbd>Esc</kbd> exit · <kbd>B</kbd> band · <kbd>-</kbd> dash ·
+      <kbd>←</kbd><kbd>→</kbd> knob · <kbd>Enter</kbd> push · <kbd>↑</kbd><kbd>↓</kbd> mic up/down ·
+      <kbd>0</kbd>–<kbd>9</kbd> <kbd>*</kbd> <kbd>#</kbd> mic keypad · hold a key or button for a long press</div>
+    <div class="row" style="margin-top:12px;align-items:center;gap:12px">
+      <button id="ptt" style="width:160px;height:56px">PTT</button>
+      <span id="pttstate" class="hint" style="margin:0">Hold to transmit</span>
+    </div>
+  </div>
+
+  <aside>
+    <section>
+      <h2>Ferrite Console relay</h2>
+      <p id="relaystate">Idle.</p>
+      <p>Ferrite Console can use the radio through this head, firmware updates included. Open Console with this address
+        (a developer build of Console: <code>npm run dev</code>), then press <b>Bridge</b>:</p>
+      <code class="url" id="consoleurl"></code>
+      <div class="row"><button class="small" id="copy">Copy</button>
+        <a id="openc" target="_blank" rel="noopener">Open Console</a></div>
+      <p>While Console has the radio, the head steps aside: no mirror and no keys from here until it lets go.</p>
+    </section>
+
+    <section>
+      <h2>Listen</h2>
+      <p id="listenstate">The radio's receive audio, in this browser. Needs <b>Radio audio: On</b> in the panel's settings.</p>
+      <div class="row"><button class="small" id="listen">Listen</button>
+        <button class="small" id="tone">Panel speaker test tone</button></div>
+    </section>
+
+    <section>
+      <h2>Panel</h2>
+      <dl>
+        <dt>Firmware</dt><dd id="ver">–</dd>
+        <dt>Up</dt><dd id="up">–</dd>
+        <dt>Wi-Fi</dt><dd id="wifi">–</dd>
+      </dl>
+      <div class="row" id="blrow"><span style="color:var(--dim);font-size:14px">Backlight</span>
+        <input type="range" id="bl" min="5" max="100" step="5"></div>
+      <div class="row">
+        <input type="file" id="fw" accept=".bin" hidden>
+        <button class="small" id="fwb">Update panel firmware…</button>
+        <button class="small" id="reboot">Restart</button>
+      </div>
+      <div class="bar" id="fwbar"><i></i></div>
+      <div class="msg" id="fwmsg"></div>
+      <details id="logd"><summary>Log</summary>
+        <pre class="log" id="log"></pre>
+        <div class="row"><a href="/log" target="_blank">whole log</a> · <a href="/log/prev" target="_blank">previous boot</a>
+          · <a href="/coredump">core dump</a></div>
+      </details>
+      <details id="codebox"><summary>Access code</summary>
+        <p>The code on the panel (Settings, Connect). Scanning the panel's QR code fills it in. It's sent with keys, PTT, updates and restarts.</p>
+        <div class="row"><input type="password" id="tok" placeholder="ABCD-2345"><button class="small" id="toks">Save</button></div>
+      </details>
+    </section>
+
+    <section id="settings">
+      <h2>Settings</h2>
+
+      <h3>Radio audio</h3>
+      <div class="row" style="margin-top:0"><div class="seg"><button id="au1">On</button><button id="au0">Off</button></div>
+        <span style="color:var(--dim);font-size:14px">Volume</span><input type="range" id="vol" min="0" max="100" step="10"></div>
+
+      <h3>Radio speaker</h3>
+      <div class="row" style="margin-top:0"><div class="seg"><button id="sp1">On</button><button id="sp0">Off</button></div>
+        <span class="msg" id="spmsg" style="margin:0;color:var(--dim)">Off silences the radio itself; its sound still comes here.</span></div>
+
+      <h3>Wi-Fi</h3>
+      <div class="row" style="margin-top:0"><div class="seg"><button id="wf1">On</button><button id="wf0">Off</button></div>
+        <span class="msg" id="wfmsg" style="margin:0"></span></div>
+      <dl style="margin-top:8px"><dt>Network</dt><dd id="wssid">–</dd><dt>Address</dt><dd id="wnow">–</dd></dl>
+      <div class="row"><button class="small" id="wscan">Scan</button></div>
+      <ul class="nets" id="nets"></ul>
+      <div class="row"><input type="text" id="jssid" placeholder="Network name" autocomplete="off"></div>
+      <div class="row"><input type="password" id="jpass" placeholder="Password (empty for an open network)" autocomplete="off">
+        <button class="small" id="join">Join</button></div>
+
+      <h3>Ethernet</h3>
+      <dl><dt>Link</dt><dd id="elink">–</dd><dt>Address</dt><dd id="enow">–</dd></dl>
+
+      <h3>Addresses</h3>
+      <div class="row" style="margin-top:0"><div class="seg"><button id="ifw" class="on">Wi-Fi</button><button id="ife">Ethernet</button></div>
+        <div class="seg"><button id="mdhcp">DHCP</button><button id="mstat">Static</button></div></div>
+      <div class="grid2" id="sfields">
+        IP<input type="text" id="sip" placeholder="192.168.1.50">
+        Mask<input type="text" id="smask" placeholder="255.255.255.0">
+        Gateway<input type="text" id="sgw" placeholder="192.168.1.1">
+        DNS<input type="text" id="sdns" placeholder="192.168.1.1">
+      </div>
+      <div class="row"><button class="small" id="napply">Apply</button></div>
+      <div class="msg" id="smsg"></div>
+    </section>
+
+  </aside>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+// the panel's access code, from its QR (#t=CODE): kept here, then dropped from the address bar
+{ const m = location.hash.match(/[#&]t=([A-Za-z0-9-]+)/);
+  if (m) { localStorage.setItem("rm08head-token", m[1]); history.replaceState(null, "", location.pathname + location.search); } }
+const token = () => localStorage.getItem("rm08head-token") || "";
+const post = (url, body) => fetch(url, { method: "POST", body, headers: token() ? { "X-Token": token() } : {} })
+  .then(r => { if (r.status === 403) { const d = $("codebox"); d.open = true; d.scrollIntoView({ block: "center" }); $("tok").focus(); } return r; });
+
+/* the logo's windings, as the panel draws them */
+(() => {
+  const g = $("wind");
+  for (let i = 0; i < 14; i++) {
+    const a = (225 - i * (270 / 13)) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    l.setAttribute("x1", 60 + 24 * c); l.setAttribute("y1", 60 - 24 * s);
+    l.setAttribute("x2", 60 + 52 * c); l.setAttribute("y2", 60 - 52 * s);
+    g.appendChild(l);
+  }
+})();
+
+/* ---- keys: the same set and codes as the panel (buttons.h) ---- */
+const KEYMAP = { m: "MENU", Escape: "EXIT", b: "BAND", "-": "DASH", Enter: "PUSH", ArrowLeft: "KNOB-",
+                 ArrowRight: "KNOB+", ArrowUp: "UP", ArrowDown: "DOWN" };
+const LABEL = { DASH: "—", "KNOB-": "◀", "KNOB+": "▶", UP: "▲", DOWN: "▼" };
+let buttons = {}, micButtons = [], headButtons = [], live = false;
+let micSide = localStorage.getItem("keys") === "mic";
+
+function press(b, el) {
+  if (!live) return () => {};
+  el && el.classList.add("down");
+  if (b.knob) {
+    let n = 0;
+    const step = () => post(`/knob?steps=${b.code}`);
+    step();
+    const t = setTimeout(() => { n = setInterval(step, 180); }, 360);
+    return () => { clearTimeout(t); clearInterval(n); el && el.classList.remove("down"); };
+  }
+  const t0 = performance.now();
+  let sent = false;
+  const lt = setTimeout(() => { sent = true; post(`/key?code=${b.code}&long=1`); }, 700);
+  return () => {
+    clearTimeout(lt);
+    if (!sent) post(`/key?code=${b.code}&long=0`);
+    el && el.classList.remove("down");
+  };
+}
+
+/* two sets, as on the panel: the radio head's keys, or the mic's keypad (Radio | Mic, remembered) */
+function showKeys() {
+  const k = $("keys");
+  k.classList.toggle("mic", micSide);
+  $("ks0").classList.toggle("on", !micSide);
+  $("ks1").classList.toggle("on", micSide);
+  for (const b of headButtons) b.el.style.display = micSide ? "none" : "";
+  for (const b of micButtons) b.el.style.display = micSide ? "" : "none";
+}
+$("ks0").onclick = () => { micSide = false; localStorage.setItem("keys", "radio"); showKeys(); };
+$("ks1").onclick = () => { micSide = true; localStorage.setItem("keys", "mic"); showKeys(); };
+
+fetch("/buttons.json").then((r) => r.json()).then((list) => {
+  const k = $("keys");
+  for (const b of list) {
+    if (b.mic) micButtons.push(b); else { buttons[b.name] = b; headButtons.push(b); }
+    const el = document.createElement("button");
+    el.textContent = LABEL[b.name] || b.name;
+    el.title = b.mic ? `mic ${b.name}` : b.name;
+    if (!b.mic && ["KNOB-", "PUSH", "KNOB+"].includes(b.name)) el.className = "third";
+    if (b.mic && /^[0-9*#]$/.test(b.name)) el.className = "digit";
+    b.el = el;
+    let release = null;
+    el.addEventListener("pointerdown", (e) => { el.setPointerCapture(e.pointerId); release = press(b, el); });
+    const up = () => { if (release) { release(); release = null; } };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    k.appendChild(el);
+  }
+  showKeys();
+  setLive(live);
+});
+
+const held = {};
+addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.repeat) return;
+  const b = buttons[KEYMAP[e.key] || KEYMAP[e.key.toLowerCase()]] ||
+            (/^[0-9*#]$/.test(e.key) && micButtons.find((m) => m.name === e.key));
+  if (!b) return;
+  e.preventDefault();
+  held[e.key] = press(b, b.el);
+});
+addEventListener("keyup", (e) => { const r = held[e.key]; if (r) { r(); delete held[e.key]; } });
+
+function setLive(on) {
+  live = on;
+  for (const b of [...headButtons, ...micButtons]) b.el.disabled = !on;
+}
+
+/* ---- the radio's screen: pushed over /screen as its changed areas (x, y, w, h, then RGB565 pixels) ---- */
+const ctx = $("scr").getContext("2d");
+let sws = null, sretry = 0;
+function screenOpen() {
+  if (sws) return;
+  sws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/screen`);
+  sws.binaryType = "arraybuffer";
+  sws.onmessage = (e) => {
+    const d = new DataView(e.data);
+    const x = d.getUint16(0, true), y = d.getUint16(2, true), w = d.getUint16(4, true), h = d.getUint16(6, true);
+    if (!w || !h || e.data.byteLength < 8 + w * h * 2) return;
+    const img = ctx.createImageData(w, h), o = img.data;
+    for (let i = 0, p = 8; i < w * h; i++, p += 2) {
+      const c = d.getUint16(p, true);
+      o[i * 4] = ((c >> 11) * 527 + 23) >> 6;
+      o[i * 4 + 1] = (((c >> 5) & 63) * 259 + 33) >> 6;
+      o[i * 4 + 2] = ((c & 31) * 527 + 23) >> 6;
+      o[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(img, x, y);
+  };
+  sws.onclose = () => { sws = null; sretry = performance.now(); };
+}
+function picture() { if (!sws && performance.now() - sretry > 2000) screenOpen(); }
+
+/* ---- the mic: this browser's microphone to the radio over /talk (16 kHz mono s16le), opened at the first PTT and
+ * kept while the page is open; levelled so speech peaks near full scale (the radio's top mic drive) ---- */
+let mic = null;
+async function micStart() {
+  if (mic) return mic.ok;
+  mic = { ok: false };
+  if (!navigator.mediaDevices || !window.isSecureContext) {
+    $("pttstate").textContent = "No mic: browsers allow it only on https or localhost (keying still works, silent)";
+    return false;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(1024, 1, 1);
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/talk${token() ? "?token=" + encodeURIComponent(token()) : ""}`);
+    ws.binaryType = "arraybuffer";
+    let gain = 2, peak = 0;
+    proc.onaudioprocess = (ev) => {
+      if (ws.readyState !== 1 || !pttTimer) return; /* only while PTT is held */
+      const x = ev.inputBuffer.getChannelData(0), out = new Int16Array(x.length);
+      for (let i = 0; i < x.length; i++) peak = Math.max(peak * 0.9995, Math.abs(x[i]));
+      const want = peak > 0.01 ? 0.85 / peak : 8;
+      gain += (Math.min(want, 8) - gain) * 0.05; /* slow levelling toward 85% peaks, at most 8x */
+      for (let i = 0; i < x.length; i++) out[i] = Math.max(-32767, Math.min(32767, x[i] * gain * 32767));
+      ws.send(out.buffer);
+    };
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    mic = { ok: true, ctx, ws };
+    ws.onclose = () => { mic = null; };
+    return true;
+  } catch (err) {
+    $("pttstate").textContent = "No mic: " + err.message;
+    mic = null;
+    return false;
+  }
+}
+
+/* ---- push to talk: held = refreshed every 500 ms; the radio unkeys if refreshes stop ---- */
+let pttTimer = null;
+function pttDown(e) {
+  if (!live || pttTimer) return;
+  e && e.preventDefault();
+  micStart().then((ok) => { if (mic && mic.ctx) mic.ctx.resume(); });
+  $("ptt").classList.add("down");
+  const go = () => post("/ptt?on=1").then(async (r) => {
+    if (!r.ok) { $("pttstate").textContent = "Refused: " + (await r.text()); pttUp(); }
+  }).catch(() => pttUp());
+  go();
+  pttTimer = setInterval(go, 500);
+}
+function pttUp() {
+  if (!pttTimer) return;
+  clearInterval(pttTimer);
+  pttTimer = null;
+  $("ptt").classList.remove("down");
+  post("/ptt?on=0");
+}
+$("ptt").addEventListener("pointerdown", (e) => { $("ptt").setPointerCapture(e.pointerId); pttDown(e); });
+$("ptt").addEventListener("pointerup", pttUp);
+$("ptt").addEventListener("pointercancel", pttUp);
+addEventListener("blur", pttUp);
+document.addEventListener("visibilitychange", () => { if (document.hidden) pttUp(); });
+
+/* ---- status ---- */
+const fmtUp = (s) => s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+let blTouched = 0;
+async function poll() {
+  try {
+    const s = await (await fetch("/status")).json();
+    $("rstat").textContent = s.radio;
+    $("alerts").textContent = (s.alerts || []).join(" · ");
+    if (s.ptt) {
+      $("ptt").style.background = s.ptt.keyed ? "#7a1f1f" : "";
+      if (s.ptt.keyed) $("pttstate").textContent = "Transmitting (remote)";
+      else if (s.ptt.why) $("pttstate").textContent = "Ended: " + s.ptt.why;
+      else if (!pttTimer) $("pttstate").textContent = s.ptt.rf ? "Hold to transmit (real RF)" : "Hold to transmit (Dry TX only: Remote on the panel)";
+    }
+    $("rdot").className = "dot " + (s.relay ? "blue" : s.connected ? "good" : "warn");
+    $("ver").textContent = s.version;
+    $("up").textContent = fmtUp(s.uptime_s);
+    $("wifi").textContent = [s.ssid, s.ip, s.rssi != null ? `${s.rssi} dBm` : ""].filter(Boolean).join(" · ") || "–";
+    $("blrow").hidden = s.screen === false; /* a board with no screen */
+    if (performance.now() - blTouched > 3000) $("bl").value = s.backlight;
+    setLive(s.connected && !s.relay);
+    $("logo").classList.toggle("busy", s.connected || s.relay);
+    $("relaystate").innerHTML = s.relay
+      ? `<b style="color:var(--blue-hi)">Console at ${s.relay_client || "?"} has the radio.</b>`
+      : "Idle: no Console connected.";
+    const over = $("over");
+    if (s.relay) { over.style.display = ""; over.innerHTML = "<div><b>Ferrite Console has the radio</b>the head steps aside until it lets go</div>"; }
+    else if (!s.connected) { over.style.display = ""; over.innerHTML = `<div><b>No Ferrite session</b>${s.radio}</div>`; }
+    else { over.style.display = "none"; picture(); }
+  } catch (_) {
+    $("rstat").textContent = "the panel isn't answering";
+    $("rdot").className = "dot";
+  }
+}
+setInterval(poll, 400);
+poll();
+
+/* ---- Console relay address ---- */
+const ws = `ws://${location.hostname}/bridge${token() ? "?token=" + encodeURIComponent(token()) : ""}`;
+const curl = `http://localhost:1420/?bridge=${ws}`;
+$("consoleurl").textContent = curl;
+$("openc").href = curl;
+$("copy").onclick = () => navigator.clipboard.writeText(curl).then(() => { $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy", 1500); });
+
+/* ---- panel controls ---- */
+let lws = null, actx = null, playAt = 0, restarts = 0;
+$("listen").onclick = () => {
+  if (lws) { lws.close(); return; }
+  actx = actx || new AudioContext({ sampleRate: 16000 });
+  actx.resume();
+  lws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/listen`);
+  lws.binaryType = "arraybuffer";
+  let got = 0, heard = 0; restarts = 0;
+  lws.onopen = () => { $("listen").textContent = "Stop"; $("listenstate").textContent = "Connected: waiting for audio…"; };
+  lws.onmessage = (e) => {
+    const v = new Int16Array(e.data), b = actx.createBuffer(1, v.length, 16000), d = b.getChannelData(0);
+    for (let i = 0; i < v.length; i++) d[i] = v[i] / 32768;
+    const src = actx.createBufferSource();
+    src.buffer = b; src.connect(actx.destination);
+    /* a jitter buffer of ~0.3 s: played a touch faster or slower (at most 4%) to stay there, since the radio's
+       samples come a little short or long of 16 kHz; only a real gap starts it over */
+    const now = actx.currentTime, TARGET = 0.3;
+    if (playAt < now + 0.02 || playAt > now + 1.5) { playAt = now + TARGET; restarts++; }
+    const rate = Math.min(1.04, Math.max(0.96, 1 + (playAt - now - TARGET) * 0.3));
+    src.playbackRate.value = rate;
+    src.start(playAt); playAt += b.duration / rate;
+    heard += b.duration;
+    if (++got % 25 === 1) {
+      if (actx.state !== "running") { actx.resume(); $("listenstate").textContent = `The browser is holding the sound back (${actx.state}): press Stop, then Listen again.`; }
+      else $("listenstate").textContent = `Listening (${Math.round(heard)} s, ${restarts - 1} gaps)`;
+    }
+  };
+  lws.onclose = () => { lws = null; $("listen").textContent = "Listen"; $("listenstate").textContent = got ? "Stopped." : "No audio came: is Radio audio on?"; };
+};
+$("tone").onclick = () => post("/audio/tone?hz=1000&ms=2000");
+$("bl").oninput = (e) => { blTouched = performance.now(); post(`/backlight?pct=${e.target.value}`); };
+$("reboot").onclick = () => { if (confirm("Restart the panel?")) post("/reboot"); };
+$("tok").value = token();
+$("toks").onclick = () => { localStorage.setItem("rm08head-token", $("tok").value.trim()); location.reload(); };
+$("fwb").onclick = () => $("fw").click();
+$("fw").onchange = () => {
+  const f = $("fw").files[0];
+  if (!f) return;
+  const bar = $("fwbar"), msg = $("fwmsg");
+  bar.style.display = "block"; msg.className = "msg"; msg.textContent = `sending ${f.name}…`;
+  const x = new XMLHttpRequest();
+  x.open("POST", "/ota");
+  if (token()) x.setRequestHeader("X-Token", token());
+  x.upload.onprogress = (e) => { bar.firstElementChild.style.width = `${100 * e.loaded / e.total}%`; };
+  x.onload = () => {
+    if (x.status === 200) { msg.className = "msg good"; msg.textContent = "installed: the panel restarts (back in about 10 s)"; }
+    else { msg.className = "msg bad"; msg.textContent = `refused: ${x.responseText.trim()}`; }
+  };
+  x.onerror = () => { msg.className = "msg bad"; msg.textContent = "the upload failed"; };
+  x.send(f);
+  $("fw").value = "";
+};
+
+/* ---- log tail while open ---- */
+setInterval(async () => {
+  if (!$("logd").open) return;
+  try {
+    const t = await (await fetch("/log")).text();
+    const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+    el.textContent = t.slice(-20000);
+    if (atEnd) el.scrollTop = el.scrollHeight;
+  } catch (_) {}
+}, 2000);
+
+/* ---- settings ---- */
+let S = null, sIf = "wifi", sStatic = false, sTouched = 0;
+const smsg = (t) => { $("smsg").textContent = t; };
+function sShow() {
+  if (!S) return;
+  const c = S[sIf];
+  $("ifw").classList.toggle("on", sIf === "wifi"); $("ife").classList.toggle("on", sIf === "eth");
+  $("mdhcp").classList.toggle("on", !sStatic); $("mstat").classList.toggle("on", sStatic);
+  $("sfields").hidden = !sStatic;
+  for (const k of ["ip", "mask", "gw", "dns"]) $("s" + k).value = c[k] === "0.0.0.0" ? "" : c[k];
+}
+async function sLoad(all) {
+  try { S = await (await fetch("/settings")).json(); } catch { return; }
+  $("au1").classList.toggle("on", S.audio); $("au0").classList.toggle("on", !S.audio);
+  $("sp1").classList.toggle("on", !S.speaker_off); $("sp0").classList.toggle("on", S.speaker_off);
+  if (S.speaker_off && S.speaker_radio === -1) $("spmsg").textContent = "The radio hasn't confirmed (its firmware may not have this yet).";
+  if (performance.now() - sTouched > 3000) $("vol").value = S.volume;
+  $("wf1").classList.toggle("on", S.wifi.enabled); $("wf0").classList.toggle("on", !S.wifi.enabled);
+  $("wssid").textContent = !S.wifi.running ? "Wi-Fi off" : S.wifi.ssid ? `${S.wifi.ssid} (${S.wifi.rssi} dBm)` : "not connected";
+  $("wnow").textContent = (S.wifi.now || "none") + (S.wifi.static ? " (static)" : " (DHCP)");
+  $("elink").textContent = S.eth.link ? `up, ${S.eth.mbps} Mb/s` : "no cable";
+  $("enow").textContent = (S.eth.now || "none") + (S.eth.static ? " (static)" : " (DHCP)");
+  if (all) { sStatic = S[sIf].static; sShow(); }
+}
+$("au1").onclick = () => post("/audio/enable?on=1").then(() => sLoad());
+$("au0").onclick = () => post("/audio/enable?on=0").then(() => sLoad());
+$("sp1").onclick = () => post("/speaker?off=0").then(() => sLoad());
+$("sp0").onclick = () => post("/speaker?off=1").then(() => sLoad());
+$("vol").oninput = (e) => { sTouched = performance.now(); post(`/volume?pct=${e.target.value}`); };
+$("wf1").onclick = () => post("/wifi/enable?on=1").then(() => sLoad());
+$("wf0").onclick = async () => {
+  if (S.wifi.now === location.hostname && !confirm("This page reaches the panel over Wi-Fi: turning Wi-Fi off drops it. " +
+      (S.eth.now ? `Ethernet: ${S.eth.now}.` : "Turn it back on from the panel's settings.") + " Go on?")) return;
+  await post("/wifi/enable?on=0");
+  sLoad();
+};
+$("ifw").onclick = () => { sIf = "wifi"; sStatic = S.wifi.static; sShow(); };
+$("ife").onclick = () => { sIf = "eth"; sStatic = S.eth.static; sShow(); };
+$("mdhcp").onclick = () => { sStatic = false; sShow(); };
+$("mstat").onclick = () => { sStatic = true; sShow(); };
+$("napply").onclick = async () => {
+  const name = sIf === "wifi" ? "Wi-Fi" : "Ethernet";
+  let q = `/net?if=${sIf}`;
+  if (!sStatic) q += "&dhcp=1";
+  else for (const k of ["ip", "mask", "gw", "dns"]) q += `&${k}=${encodeURIComponent($("s" + k).value.trim())}`;
+  const onThis = S[sIf].now && S[sIf].now === location.hostname;
+  if (onThis && !confirm(`This page reaches the panel over ${name}. Changing its address may lose the connection. Go on?`)) return;
+  const r = await post(q);
+  smsg(r.ok ? `${name}: ${sStatic ? "static address set" : "DHCP"}.` : `${name}: ${await r.text()}`);
+  setTimeout(() => sLoad(true), 1500);
+};
+$("wscan").onclick = async () => {
+  $("wscan").disabled = true; $("wscan").textContent = "Scanning…";
+  try {
+    const list = await (await fetch("/wifi/scan")).json();
+    $("nets").replaceChildren(...list.filter((n) => n.ssid).map((n) => {
+      const li = document.createElement("li");
+      li.textContent = n.ssid + (n.open ? "" : " \u{1F512}");
+      const sp = document.createElement("span"); sp.textContent = `${n.rssi} dBm`; li.append(sp);
+      li.onclick = () => { $("jssid").value = n.ssid; $("jpass").value = ""; $("jpass").focus(); };
+      return li;
+    }));
+  } catch { smsg("Scan failed."); }
+  $("wscan").disabled = false; $("wscan").textContent = "Scan";
+};
+$("join").onclick = async () => {
+  const ssid = $("jssid").value.trim();
+  if (!ssid) return;
+  if (S.wifi.now === location.hostname && !confirm(`This page reaches the panel over Wi-Fi. Joining "${ssid}" will drop it; the panel shows its new address on its Connect tab. Go on?`)) return;
+  const r = await post("/wifi/join", `${ssid}\n${$("jpass").value}`);
+  smsg(r.ok ? `Joining "${ssid}"…` : await r.text());
+  $("jpass").value = "";
+};
+sLoad(true); setInterval(() => sLoad(false), 5000);
+</script>
+</body>
+</html>

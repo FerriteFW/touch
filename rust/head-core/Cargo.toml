@@ -1,0 +1,22 @@
+[package]
+name = "head-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The remote head's Rust: Ferrite's Live View decoding and the radio state record, for the panel's C code"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# Ferrite's own code (the link protocol, the state record, Live View), pinned to a release commit.
+ferrite-core = { git = "https://github.com/FerriteFW/ferrite", rev = "a399b6da9f696fb9d849662e082d1f8f323d79a7" } # 0.9.14
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+debug = true
+
+[workspace]

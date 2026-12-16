@@ -1,0 +1,27 @@
+menu "rm08head"
+    choice RM08HEAD_BOARD
+        prompt "Board"
+        default RM08HEAD_BOARD_JC1060P470_V2
+        help
+            The board's screen, touch and Ethernet pins (main/board.h).
+        config RM08HEAD_BOARD_JC1060P470_V2
+            bool "Guition JC1060P470 V2 (7in 1024x600)"
+        config RM08HEAD_BOARD_HEADLESS
+            bool "No screen (browser page, CAT and OTA only)"
+    endchoice
+    config RM08HEAD_WIFI_SSID
+        string "Default Wi-Fi SSID (used when none is saved in NVS)"
+        default ""
+    config RM08HEAD_WIFI_PASS
+        string "Default Wi-Fi password"
+        default ""
+    config RM08HEAD_OTA_TOKEN
+        string "Token required by /ota, /reboot, /wifi (X-Token header); empty = none"
+        default ""
+    config RM08HEAD_HOSTNAME
+        string "mDNS host name"
+        default "rm08head"
+    config RM08HEAD_TEST_NO_NETWORK
+        bool "TEST ONLY: never start Wi-Fi (proves OTA rollback)"
+        default n
+endmenu

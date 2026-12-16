@@ -1,0 +1,9 @@
+dependencies:
+  idf: ">=5.5"
+  # esp_hosted 3.1.0 on both chips (the C6 updated by the panel: web.c /c6/ota). Old pair: backup-hosted-2.12.12/
+  espressif/esp_wifi_remote: "1.6.5"
+  espressif/esp_hosted: "3.1.0"
+  espressif/mdns: "*"
+  espressif/esp_lcd_touch_gt911: "^1"
+  espressif/esp_codec_dev: "^1"
+  espressif/qrcode: "^0.1"

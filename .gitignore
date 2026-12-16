@@ -1,0 +1,17 @@
+build/
+build-*/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+secrets/
+backup/
+rust/head-core/target/
+build-release/
+setup/build-release/
+dist/
+site/firmware/
+backup-hosted-2.12.12/
+firmware/c6/network_adapter_esp32c6_2.12.12.bin
+__pycache__/
+docs/rm08-bugs.md

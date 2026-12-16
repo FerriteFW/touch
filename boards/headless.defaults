@@ -1,0 +1,2 @@
+# No screen: ./head build headless (into build-headless/). Added on top of sdkconfig.defaults.
+CONFIG_RM08HEAD_BOARD_HEADLESS=y
