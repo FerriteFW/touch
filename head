@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # rm08head developer entry point.
-#   ./head build [headless]      build in Espressif's IDF container (nothing installed on the host); headless:
-#                                the no-screen board, into build-headless/
+#   ./head build [BOARD]         build in Espressif's IDF container (nothing installed on the host); BOARD, one of
+#                                boards/*.defaults (headless, waveshare-7b), into build-BOARD/
 #   ./head flash [PORT]          first flash over the USB-C cable (esptool via uvx); then:
 #   ./head monitor [PORT]        serial log (type: wifi <ssid> <password>)
 #   ./head ota | info | log [--prev] | tail | reboot | coredump | wifi SSID PASS   (over Wi-Fi: tools/head.py)
-#   ./head release VERSION       clean release build (no secrets) + the setup image -> dist/VERSION/ for the web loader
+#   ./head release VERSION       clean release build (no secrets) + the setup image, every board -> dist/VERSION/
 set -euo pipefail
 cd "$(dirname "$0")"
 IDF_IMAGE=${IDF_IMAGE:-espressif/idf:v5.5.2}
@@ -34,7 +34,7 @@ case "$cmd" in
         (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=8 \
             cargo build --release --target riscv32imafc-unknown-none-elf --quiet) || exit 1
         touch CMakeLists.txt
-        if [ "${1:-}" = headless ]; then  # another board: its own build folder and settings (boards/*.defaults)
+        if [ -n "${1:-}" ] && [ -f "boards/$1.defaults" ]; then  # another board: its own build folder and settings (boards/*.defaults)
             b=$1; shift
             idf -B "build-$b" -D SDKCONFIG="build-$b/sdkconfig" -D BOARD="$b" build "$@"
         else
@@ -46,10 +46,14 @@ case "$cmd" in
         [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.]+)?$ ]] || { echo "version like 0.1.0 or 0.1.0-beta.1"; exit 1; }
         (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=8 \
             cargo build --release --target riscv32imafc-unknown-none-elf --quiet) || exit 1
-        rm -rf build-release setup/build-release
-        idf_in . idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig -D RELEASE_VERSION="$v" build
-        idf_in setup idf.py -B build-release -D SDKCONFIG=build-release/sdkconfig -D RELEASE_VERSION="$v" \
-            set-target esp32p4 build
+        # every board with a screen (tools/release.py's BOARDS): "" is the Guition, the default
+        for board in "" waveshare-7b; do
+            d=build-release${board:+-$board}; bd=${board:+-D BOARD=$board}
+            rm -rf "$d" "setup/$d"
+            idf_in . idf.py -B "$d" -D SDKCONFIG="$d/sdkconfig" -D RELEASE_VERSION="$v" $bd build || exit 1
+            idf_in setup idf.py -B "$d" -D SDKCONFIG="$d/sdkconfig" -D RELEASE_VERSION="$v" $bd \
+                set-target esp32p4 build || exit 1
+        done
         python3 tools/release.py "$v" ;;
     flash)
         p=$(port "${1:-}"); echo "flashing over $p"

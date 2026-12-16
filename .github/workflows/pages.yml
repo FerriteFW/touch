@@ -1,5 +1,5 @@
 # The web loader (site/) on GitHub Pages. The firmware isn't in git: each deploy copies the latest release's
-# install image and manifest into site/firmware/, where ESP Web Tools can fetch them (same origin).
+# install images and manifests (one per board) into site/firmware/, where ESP Web Tools can fetch them (same origin).
 # After publishing a release: gh workflow run Pages (Pages deploys only from main, not from a release's tag).
 name: Pages
 on:
@@ -30,7 +30,7 @@ jobs:
           tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')
           [ -n "$tag" ] || { echo "no release yet: the page says so"; exit 0; }
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir site/firmware \
-            --pattern manifest.json --pattern '*-install.bin'
+            --pattern 'manifest*.json' --pattern '*-install.bin'
           ls -la site/firmware
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

@@ -173,7 +173,7 @@ void audio_start(void *i2c_bus) {
     const audio_codec_ctrl_if_t *ctrl_if = audio_codec_new_i2c_ctrl(&cc2);
     const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
     es8311_codec_cfg_t ec = {.ctrl_if = ctrl_if, .gpio_if = gpio_if, .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
-                             .pa_pin = 11 /* the NS4150 amp (JC1060P470; 53 was the Function-EV board) */, .use_mclk = true};
+                             .pa_pin = BOARD_SPK_PA, .use_mclk = true};
     const audio_codec_if_t *codec_if = es8311_codec_new(&ec);
     if (!codec_if) { ESP_LOGE(TAG, "ES8311 not answering"); return; }
     esp_codec_dev_cfg_t dc = {.dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = codec_if, .data_if = data_if};

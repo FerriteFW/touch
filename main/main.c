@@ -133,7 +133,9 @@ void app_main(void) {
     ESP_LOGE(TAG, "TEST build: Wi-Fi deliberately not started; this image should roll back");
 #else
     wifi_start(on_network);
+#if BOARD_HAS_ETH
     eth_start(on_network);
+#endif
 #endif
 
 }

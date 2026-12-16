@@ -24,7 +24,7 @@ static volatile uint32_t s_eth_rx; /* frames in: the header icon's activity ligh
 
 uint32_t eth_activity(void) { return s_eth_rx; }
 
-static esp_err_t eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void *priv) {
+static esp_err_t __attribute__((unused)) eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void *priv) {
     s_eth_rx++;
     return esp_netif_receive((esp_netif_t *)priv, buf, len, NULL); /* the glue's own path, counted */
 }
@@ -95,7 +95,7 @@ void net_ip_str(int iface, char *out, size_t n) {
 bool eth_link_up(void) { return s_link; }
 int eth_speed_mbps(void) { return s_link ? s_speed : 0; }
 
-static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data) {
+static void __attribute__((unused)) on_eth(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == ETH_EVENT && id == ETHERNET_EVENT_CONNECTED) {
         eth_speed_t sp = ETH_SPEED_10M;
         esp_eth_ioctl(s_eth, ETH_CMD_G_SPEED, &sp);
@@ -114,6 +114,9 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data) {
 }
 
 void eth_start(void (*on_first_ip)(void)) {
+#if !BOARD_HAS_ETH
+    (void)on_first_ip; /* this board has no Ethernet */
+#else
     s_cb = on_first_ip;
     esp_netif_config_t nc = ESP_NETIF_DEFAULT_ETH();
     s_eth_netif = esp_netif_new(&nc);
@@ -136,4 +139,5 @@ void eth_start(void (*on_first_ip)(void)) {
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_eth, NULL);
     if (esp_eth_start(s_eth) != ESP_OK) ESP_LOGE(TAG, "ethernet: start failed");
     else ESP_LOGI(TAG, "ethernet: started (IP101 at address 1)");
+#endif
 }

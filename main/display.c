@@ -60,7 +60,13 @@ static int s_set;                  /* which is shown */
 extern const uint8_t splash_start[] asm("_binary_splash_rle_start");
 extern const uint8_t splash_end[] asm("_binary_splash_rle_end");
 
-#if BOARD_HAS_DISPLAY
+#if BOARD_HAS_DISPLAY && BOARD_LCD_EK79007
+/* EK79007 (Waveshare 7B), as Espressif's esp_lcd_ek79007 2.0.2: the lane count, the vendor registers, sleep out */
+static const uint8_t k_init[] = {
+    0xB2, 1, 0x10, /* 2 lanes */
+    0x80, 1, 0x8B, 0x81, 1, 0x78, 0x82, 1, 0x84, 0x83, 1, 0x88, 0x84, 1, 0xA8, 0x85, 1, 0xE3, 0x86, 1, 0x88,
+};
+#elif BOARD_HAS_DISPLAY
 /* JD9165 vendor table for the 2026 "New Panel" (V2), as espcontrol's guition-esp32-p4-jc1060p470-v2 profile,
  * which took it from Guition's esp_lcd_jd9165.c. {cmd, len, data...}. */
 static const uint8_t k_init[] = {
@@ -85,6 +91,9 @@ static const uint8_t k_init[] = {
     0x12, 1, 0x05, 0x13, 1, 0x0C, 0x30, 1, 0x00,
 };
 
+#endif
+
+#if BOARD_HAS_DISPLAY
 static void tx(esp_lcd_panel_io_handle_t io, int cmd, const uint8_t *d, int n) {
     esp_err_t e = esp_lcd_panel_io_tx_param(io, cmd, d, n);
     if (e != ESP_OK) ESP_LOGE(TAG, "cmd 0x%02X failed: %s", cmd, esp_err_to_name(e));
@@ -125,7 +134,8 @@ void display_start(void) {
                               .timer_num = LEDC_TIMER_0, .freq_hz = 1000, .clk_cfg = LEDC_AUTO_CLK};
     ledc_timer_config(&lt);
     ledc_channel_config_t lc = {.gpio_num = BOARD_LCD_BL, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
-                                .timer_sel = LEDC_TIMER_0, .duty = 0};
+                                .timer_sel = LEDC_TIMER_0, .duty = 0,
+                                .flags.output_invert = BOARD_LCD_BL_ACTIVE_LOW};
     ledc_channel_config(&lc);
 
     esp_ldo_channel_handle_t ldo;
@@ -175,12 +185,14 @@ void display_start(void) {
     }
     tx(io, 0x11, NULL, 0); /* sleep out (the vendor timing: 120 ms before display on) */
     vTaskDelay(pdMS_TO_TICKS(120));
+#if !BOARD_LCD_EK79007 /* the EK79007 is on after sleep out, as its driver leaves it */
     tx(io, 0x3A, (const uint8_t[]){0x55}, 1); /* 16 bit */
     tx(io, 0x36, (const uint8_t[]){0x00}, 1);
     tx(io, 0x20, NULL, 0);                    /* no inversion */
     tx(io, 0x11, NULL, 0);
     vTaskDelay(pdMS_TO_TICKS(10));
     tx(io, 0x29, NULL, 0); /* display on */
+#endif
 
     void *fb;
     ESP_ERROR_CHECK(esp_lcd_dpi_panel_get_frame_buffer(s_panel, 1, &fb));

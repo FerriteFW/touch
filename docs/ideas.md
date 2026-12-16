@@ -37,9 +37,10 @@ and Live View, and what Ferrite would need to add.
 
 ## Other hardware
 
-- **Other 7" panels.** The board layer is in (`main/board.h`, README "Boards").
-  Still to do: drawing for other sizes (some 7" panels are 800×480) and
-  unrotated panels.
+- **Other 7" panels.** The board layer is in (`main/board.h`, README "Boards"),
+  with the Waveshare ESP32-P4-WIFI6-Touch-LCD-7B as the second board (built,
+  not yet run on one). Still to do: drawing for other sizes (some 7" panels
+  are 800×480) and unrotated panels.
 - **Screenless option.** Built (`./head build headless`), not yet run on hardware.
   Setup still needs the USB cable once, for Wi-Fi and the access code.
 

@@ -1,5 +1,6 @@
 /* The web loader's setup image (see ../CMakeLists.txt). Each start:
- *   1. ask the C6 its firmware version (esp_hosted 2.x host: it talks to what these boards ship with);
+ *   1. ask the C6 its firmware version (esp_hosted 2.x host: it talks to what these boards ship with, the 1.x
+ *      on Waveshare's 7B included: same RPC numbers and packet header, and 2.x only warns about the version);
  *   2. older than 3.1.0: send it the 3.1.0 image this carries, checked by SHA-256, and restart the C6 into it;
  *   3. mark Ferrite Touch (ota_1) to start, and restart into it.
  * A C6 that never answers (one already on 3.x may not speak to a 2.x host) counts as done: Ferrite Touch shows the
@@ -55,7 +56,7 @@ static bool c6_version(esp_hosted_coprocessor_fwver_t *v, int tries) {
 }
 
 /* the image this carries into the C6; true once the C6 restarts into it */
-static bool c6_update(void) {
+static bool c6_update(unsigned from_major) {
     size_t n = c6_end - c6_start;
     if (n < 65536 || c6_start[0] != 0xE9 || c6_start[12] != 0x0D) { /* an app image for chip id 0x0D, the C6 */
         say(1, "The Wi-Fi chip image in this setup is damaged.", WARN);
@@ -79,6 +80,13 @@ static bool c6_update(void) {
     if ((e = esp_hosted_slave_ota_end()) != ESP_OK) {
         ESP_LOGE(TAG, "C6 OTA end: %s", esp_err_to_name(e));
         return false;
+    }
+    if (from_major < 2) {
+        /* esp_hosted 1.x (what Waveshare's 7B ships) has no activate: its OTA end sets the new image to boot and
+         * restarts the C6 itself 5 s later */
+        ESP_LOGI(TAG, "C6 on %u.x: it restarts into the new image by itself", from_major);
+        vTaskDelay(pdMS_TO_TICKS(6000));
+        return true;
     }
     e = esp_hosted_slave_ota_activate();
     ESP_LOGW(TAG, "C6 activate: %s", esp_err_to_name(e));
@@ -131,7 +139,7 @@ void app_main(void) {
     say(0, b, SUB);
     say(1, "Updating it to 3.1.0. Keep the panel powered: about a minute.", TEXT);
     bool ok = false;
-    for (int attempt = 0; attempt < 3 && !ok; attempt++) ok = c6_update();
+    for (int attempt = 0; attempt < 3 && !ok; attempt++) ok = c6_update(v.major1);
     if (!ok) {
         say(2, "The update didn't go through. Unplug the panel, plug it in again, and it tries again.", WARN);
         for (;;) vTaskDelay(portMAX_DELAY);

@@ -1,0 +1,5 @@
+# Waveshare ESP32-P4-WIFI6-Touch-LCD-7B: ./head build waveshare-7b (into build-waveshare-7b/).
+# Added on top of sdkconfig.defaults, for the main image and the setup image alike.
+CONFIG_RM08HEAD_BOARD_WAVESHARE_7B=y
+# ESP32-P4 v3 silicon (Waveshare's own image needs v3.0 or later), unlike the Guition's pre-v3
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n

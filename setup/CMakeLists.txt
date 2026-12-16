@@ -3,6 +3,10 @@
 # the esp_hosted 2.x host that talks to the C6 firmware these boards ship with, then starts Ferrite Touch.
 cmake_minimum_required(VERSION 3.16)
 set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")
+# Another board: -D BOARD=waveshare-7b adds ../boards/waveshare-7b.defaults, as the main image does
+if(DEFINED BOARD)
+    list(APPEND SDKCONFIG_DEFAULTS "../boards/${BOARD}.defaults")
+endif()
 if(DEFINED RELEASE_VERSION)
     set(PROJECT_VER "${RELEASE_VERSION}")
 else()

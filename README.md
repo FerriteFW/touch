@@ -1,7 +1,7 @@
 # Ferrite Touch
 
-A remote head for an RM-08 running [Ferrite](https://ferritefw.dev): firmware for a 7" Guition ESP32-P4 touch panel
-(JC1060P470 V2, 1024×600, an ESP32-C6 for Wi-Fi). The panel is the radio's USB host. It shows the radio's screen,
+A remote head for an RM-08 running [Ferrite](https://ferritefw.dev): firmware for a 7" ESP32-P4 touch panel with an
+ESP32-C6 for Wi-Fi (Guition JC1060P470 V2 or Waveshare ESP32-P4-WIFI6-Touch-LCD-7B, both 1024×600). The panel is the radio's USB host. It shows the radio's screen,
 has a Touch view in Ferrite's look with a keypad and frequency entry, plays receive audio on its speaker, and serves
 a web page (and an MCP endpoint) for a phone or computer. The radio runs ordinary Ferrite: nothing is added to it.
 
@@ -57,7 +57,10 @@ code. Optional `secrets/sdkconfig.secrets` (gitignored) bakes defaults into deve
 `main/board.h` holds what changes from one board to the next: the screen and its timing, touch, the speaker and
 Ethernet pins. The board is picked in menuconfig (rm08head > Board).
 
-- **Guition JC1060P470 V2** (default): the 7" 1024x600 panel.
+- **Guition JC1060P470 V2** (default): the 7" 1024x600 panel, pre-v3 ESP32-P4.
+- **Waveshare ESP32-P4-WIFI6-Touch-LCD-7B**: `./head build waveshare-7b`. 7" 1024x600 (EK79007), the same C6 and
+  speaker pins, no Ethernet, ESP32-P4 v3 silicon. It ships its C6 on esp_hosted 1.4.x; the setup image's 2.x host
+  speaks to it (same RPC numbers and packet header) and brings it to 3.1.0. Not yet tested on the board.
 - **No screen**: `./head build headless` (into `build-headless/`). A P4 + C6 board on the radio's USB, used from
   the browser page, CAT and OTA, with Listen in the browser in place of a speaker. The settings that the panel
   only lets you change on its own screen are typed on the USB-C serial console instead (`./head monitor`):
@@ -72,17 +75,19 @@ pins, a `boards/<name>.defaults`. Today's screens are drawn for 1024x600 in a fr
     ./head release 0.1.0-beta.1   # -> dist/0.1.0-beta.1/
 
 A release is built clean (nothing from `secrets/`; `tools/release.py` refuses an image that contains any of its
-values) and has two images:
+values) for every board with a screen, and has, per board (`jc1060p470`, `waveshare-7b`), two images and the web
+loader's `manifest-BOARD.json` (limited to that board's silicon, so the loader refuses the wrong chip):
 
-- **`ferrite-touch-VERSION-install.bin`**, for the web loader (`site/`, ESP Web Tools), written from 0x2000:
+- **`ferrite-touch-VERSION-BOARD-install.bin`**, for the web loader (`site/`, ESP Web Tools), written from 0x2000:
   the bootloader, the partition table, a blank otadata, the **setup image** in `ota_0` and Ferrite Touch in `ota_1`.
   The setup image (`setup/`) starts first. It uses esp_hosted 2.12.12, which talks to the C6 firmware these boards
   ship with, brings the C6 to esp_hosted 3.1.0 from a copy it carries (`firmware/c6/`), and then starts Ferrite
   Touch. Ferrite Touch uses esp_hosted 3.1.0, which can't run Wi-Fi with an older C6.
-- **`ferrite-touch-VERSION-update.bin`**, Ferrite Touch alone, for updates over Wi-Fi. A new image that doesn't
+- **`ferrite-touch-VERSION-BOARD-update.bin`**, Ferrite Touch alone, for updates over Wi-Fi. A new image that doesn't
   reach the network within 90 s rolls back.
 
-The loader's manifest takes only ESP32-P4 chips before v3 (`chipVariant: rev0`), the silicon these panels carry.
+The Guition's manifest takes only ESP32-P4 chips before v3 (`chipVariant: rev0`), the Waveshare's only v3
+(`rev300`). After publishing a release, `gh workflow run Pages` puts its firmware on the site.
 
 ## Layout
 

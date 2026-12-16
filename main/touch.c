@@ -57,8 +57,12 @@ bool touch_read(int *x, int *y) {
     esp_lcd_touch_point_data_t p[1];
     uint8_t n = 0;
     if (esp_lcd_touch_get_data(s_tp, p, &n, 1) != ESP_OK || n == 0) return false;
-    /* the panel is mounted upside down: the touch's own axes run the other way */
+#if BOARD_TOUCH_TURNED /* the panel is mounted upside down and the touch reports unturned: its axes run the other way */
     *x = DISP_W - 1 - p[0].x;
     *y = DISP_H - 1 - p[0].y;
+#else
+    *x = p[0].x;
+    *y = p[0].y;
+#endif
     return true;
 }
