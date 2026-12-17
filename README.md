@@ -65,7 +65,7 @@ Ethernet pins. The board is picked in menuconfig (rm08head > Board).
   NS4168 I2S amplifier with no codec, the C6's reset on 54) or `./head build crowpanel-10-v2` (V2.0: ESP32-P4 v3.2,
   an ES8311, the C6's reset on 32). 10.1" 1024x600 EK79007, drawn unturned (`BOARD_ROTATE_180 0`), GT911 touch on
   45/46, the C6's SDIO data lines the other way round (D0=17 .. D3=14), no Ethernet. From Elecrow's own examples
-  (V1.2 and V2.0) and its ESPHome configuration. Not yet tested on the board.
+  (V1.2 and V2.0) and its ESPHome configuration. V2.0 tested on the board (Dec 16, 2026); V1.x not yet.
 - **No screen**: `./head build headless` (into `build-headless/`). A P4 + C6 board on the radio's USB, used from
   the browser page, CAT and OTA, with Listen in the browser in place of a speaker. The settings that the panel
   only lets you change on its own screen are typed on the USB-C serial console instead (`./head monitor`):
