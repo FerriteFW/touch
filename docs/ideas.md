@@ -44,6 +44,35 @@ and Live View, and what Ferrite would need to add.
 - **Screenless option.** Built (`./head build headless`), not yet run on hardware.
   Setup still needs the USB cable once, for Wi-Fi and the access code.
 
+## RT-950 Pro as a second radio
+
+Control a Radtel RT-950 Pro running Ferrite from the panel, without audio and
+without its screen: the Touch view drawn from Ferrite's state record (LINK-67,
+`STATE` 0x34 and its events), as it already is for the RM-08, plus `KEY`,
+`TUNE` and (if Ferrite allows it there) remote PTT. Neither is limited to one
+radio model in Ferrite. The full record is 103 bytes, then only the part that
+changed (16 or 29 bytes), so even Bluetooth carries it easily (~200 B/s
+resting, ~1 KB/s unlocked).
+
+- **Cable first:** the programming cable (230400) on a USB-serial adapter in
+  the panel's USB-A port (IDF has CH34x/CP210x/FTDI host drivers), or two P4
+  pins wired to the jack (check the RT-950's levels first). A serial transport
+  beside the USB one.
+- **Bluetooth later:** the P4 has none, so through the C6 (esp_hosted's
+  Bluetooth over SDIO, a BLE stack on the P4), the speed unlock, and AUTH when
+  the radio's Bluetooth has a PIN lock.
+- **Not there:** the Radio view (the RM-08's pixel mirror has no RT-950
+  equivalent), the radio's own menus, and the RM-08-only messages (SPEAKER).
+  The RT-950's key codes differ from the RM-08's.
+
+**Bluetooth tried, Dec 16, 2026 (parked: works, a tad slow).** The C6's ESPHome 3.1.0 firmware already has the
+BLE controller; NimBLE on the P4 over esp_hosted's HCI found the RT-950 ("walkie-talkie", FFE0) and radio.c ran the
+whole link over it: HELLO, Live View and state events, the Touch view drawn, no bad frames. Code is in the tree:
+`main/ble.c` (the transport, saves the radio and reconnects), `ble_session()` in radio.c, `/ble` endpoints, build
+with `./head build ble-test` (boards/ble-test.defaults); release builds compile it out. To make it quicker:
+the FF31 speed unlock (115200, ~1.6 KB/s), the UI gap down from 500 ms, state events alone instead of Live View
+too, and a screen-change-only redraw. The theme read is refused (no line commands in that build).
+
 ## Panel updates from Ferrite Console
 
 After the first install from the web page, Ferrite Console finds the panel on the

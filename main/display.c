@@ -36,11 +36,11 @@ static bool IRAM_ATTR on_refresh(esp_lcd_panel_handle_t p, esp_lcd_dpi_panel_eve
 
 uint32_t display_frames(void) { return s_frames; }
 int display_backlight_get(void) { return s_bl; }
-/* row y as the user sees it, into out (DISP_W pixels): the panel is mounted upside down */
+/* row y as the user sees it, into out (DISP_W pixels) */
 void display_read_row(int y, uint16_t *out) {
     if (!s_fb || y < 0 || y >= DISP_H) return;
-    const uint16_t *r = s_fb + (DISP_H - 1 - y) * DISP_W;
-    for (int x = 0; x < DISP_W; x++) out[x] = r[DISP_W - 1 - x];
+    const uint16_t *r = s_fb + FB_Y(y) * DISP_W;
+    for (int x = 0; x < DISP_W; x++) out[x] = r[FB_X(x)];
 }
 
 extern const uint8_t layout_start[] asm("_binary_layout_rle_start");
@@ -141,6 +141,11 @@ void display_start(void) {
     esp_ldo_channel_handle_t ldo;
     esp_ldo_channel_config_t ldoc = {.chan_id = BOARD_LCD_LDO_CHAN, .voltage_mv = BOARD_LCD_LDO_MV};
     ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldoc, &ldo));
+#if BOARD_LDO2_CHAN
+    esp_ldo_channel_handle_t ldo2; /* the board's IO domain (CrowPanel: LDO4, as Elecrow's own code) */
+    esp_ldo_channel_config_t ldoc2 = {.chan_id = BOARD_LDO2_CHAN, .voltage_mv = BOARD_LDO2_MV};
+    if (esp_ldo_acquire_channel(&ldoc2, &ldo2) != ESP_OK) ESP_LOGW(TAG, "LDO%d didn't start", BOARD_LDO2_CHAN);
+#endif
 
     esp_lcd_dsi_bus_handle_t bus;
     esp_lcd_dsi_bus_config_t bc = {.bus_id = 0, .num_data_lanes = BOARD_LCD_LANES, .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
@@ -167,6 +172,7 @@ void display_start(void) {
     };
     ESP_ERROR_CHECK(esp_lcd_new_panel_dpi(bus, &pc, &s_panel));
 
+#if BOARD_LCD_RST >= 0 /* none on the CrowPanel: the panel comes out of reset with its power */
     gpio_config_t g = {.pin_bit_mask = 1ULL << BOARD_LCD_RST, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&g);
     gpio_set_level(BOARD_LCD_RST, 1);
@@ -174,6 +180,7 @@ void display_start(void) {
     gpio_set_level(BOARD_LCD_RST, 0);
     vTaskDelay(pdMS_TO_TICKS(5));
     gpio_set_level(BOARD_LCD_RST, 1);
+#endif
     esp_lcd_dpi_panel_event_callbacks_t cbs = {.on_refresh_done = on_refresh};
     esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, NULL);
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
@@ -219,7 +226,7 @@ void display_offscreen_begin(void) {
 void display_offscreen_end(int x, int y, int w, int h) {
     if (g_fb != s_back || !s_back) return;
     g_fb = s_fb;
-    int fx = DISP_W - x - w, fy = DISP_H - y - h;
+    int fx = FB_RX(x, w), fy = FB_RY(y, h);
     for (int r = 0; r < h; r++) memcpy(s_fb + (fy + r) * DISP_W + fx, s_back + (fy + r) * DISP_W + fx, w * 2);
     sync_rows(fy, fy + h - 1);
 }
@@ -229,11 +236,13 @@ static void sync_rows(int y0, int y1) { /* panel rows y0..y1 inclusive, in frame
                     ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
+/* the RLE images (tools/mklayout.py) are in the turned frame buffer's order, as the Guition shows them: reversed
+ * (the same picture turned 180) on a board drawn unturned */
 static void unrle(const uint8_t *p, const uint8_t *end, uint16_t *dst) {
     size_t i = 0, n = DISP_W * DISP_H;
     for (; p + 4 <= end && i < n; p += 4) {
         uint16_t cnt = p[0] | p[1] << 8, c = p[2] | p[3] << 8;
-        for (uint16_t k = 0; k < cnt && i < n; k++) dst[i++] = c;
+        for (uint16_t k = 0; k < cnt && i < n; k++, i++) dst[BOARD_ROTATE_180 ? i : n - 1 - i] = c;
     }
 }
 
@@ -262,7 +271,7 @@ void display_layout(void) {
 void display_layout_rect(int x, int y, int w, int h, bool down) {
     if (!s_fb || !layout_ready()) return;
     const uint16_t *src = s_layout[down ? 1 : 0];
-    int fx = DISP_W - x - w, fy = DISP_H - y - h;
+    int fx = FB_RX(x, w), fy = FB_RY(y, h);
     for (int r = 0; r < h; r++) memcpy(s_fb + (fy + r) * DISP_W + fx, src + (fy + r) * DISP_W + fx, w * 2);
     sync_rows(fy, fy + h - 1);
 }
@@ -272,7 +281,7 @@ void display_splash(void) {
     size_t i = 0, n = DISP_W * DISP_H;
     for (const uint8_t *p = splash_start; p + 4 <= splash_end && i < n; p += 4) {
         uint16_t cnt = p[0] | p[1] << 8, c = p[2] | p[3] << 8;
-        for (uint16_t k = 0; k < cnt && i < n; k++) s_fb[i++] = c;
+        for (uint16_t k = 0; k < cnt && i < n; k++, i++) s_fb[BOARD_ROTATE_180 ? i : n - 1 - i] = c; /* as unrle() */
     }
     sync_rows(0, DISP_H - 1);
     display_backlight(80);

@@ -1,3 +1,4 @@
+#include "ble.h"
 #include "radio.h"
 
 #include <stdio.h>
@@ -299,6 +300,11 @@ static int mb_pump(bool use) {
 }
 
 static bool s_console_ok; /* set only by console_send(), after link_check() passed */
+/* TEST (ble.c, the ble-test build): a Ferrite radio over Bluetooth LE, no USB radio on the head. The same link and
+ * link_check() as the cable; its bytes go out through ble_link_write() instead of the console reports. No mirror,
+ * no audio, no SPEAKER (the RM-08's, refused on Bluetooth). */
+static volatile bool s_ble;
+static StreamBufferHandle_t s_ble_rx;
 
 /* ---- the Ferrite Console relay (web.c's /bridge): whole reports both ways, the head's own session stands aside ---- */
 static volatile bool s_bridge;             /* a Console client holds the radio */
@@ -1140,6 +1146,7 @@ static const uint8_t ALLOWED_KEYS[] = {27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 
 #define LINK_CMD 0x31
 static const char THEME_GET[] = "get 0 7 1";
 static volatile int s_radio_theme = -1; /* 0 dark, 1 daylight, 2 night red, 3 cyberpunk; -1 not known yet */
+static bool s_theme_refused; /* the radio's build has no line commands (the RT-950 Pro over Bluetooth): not asked again */
 #define SUB_UI 4
 #define SUB_STATE 16
 #define SUB_RENEW 1
@@ -1213,6 +1220,7 @@ static bool link_check(uint8_t type, const uint8_t *p, size_t n) {
 }
 
 static bool console_send(const uint8_t *b, size_t n) {
+    if (s_ble) return ble_link_write(b, n);
     bool ok = true;
     for (size_t i = 0; i < n && ok; i += 57) {
         size_t k = n - i < 57 ? n - i : 57;
@@ -1272,7 +1280,8 @@ static volatile bool s_lv_new;          /* a whole Live View state arrived: the 
 static void subscribe(bool renew) {
     /* Live View only: the radio rations events by bytes a second (Bluetooth's 200 B/s over USB, it seems), and
      * the state events (several a second) left nothing for it. The state record is asked for now and then instead. */
-    uint8_t p[3] = {SUB_UI, 2 /* 200 ms least gap */, renew ? SUB_RENEW : 0};
+    /* Bluetooth (200 B/s for the events at 9600): the state events too, the UI no closer than 500 ms */
+    uint8_t p[3] = {s_ble ? SUB_UI | SUB_STATE : SUB_UI, s_ble ? 5 : 2 /* 200 ms least gap */, renew ? SUB_RENEW : 0};
     if (!renew) { radio_live_lock(); hc_lv_reset(); radio_live_unlock(); }
     link_send(LINK_SUBSCRIBE, p, sizeof p);
     s_subscribed = esp_timer_get_time();
@@ -1333,7 +1342,10 @@ static void link_frame(const uint8_t *f, int n) {
             if (!strncmp(v + 7, NAMES[i], strlen(NAMES[i])) && (i != 0 || strncmp(v + 7, "Daylight", 8))) th = i;
         if (th >= 0 && th != s_radio_theme) ESP_LOGI(TAG, "radio theme %d (%s)", th, NAMES[th]);
         if (th >= 0) s_radio_theme = th;
-        else ESP_LOGW(TAG, "theme read: status %u \"%s\"", status, t);
+        else {
+            ESP_LOGW(TAG, "theme read: status %u \"%s\"", status, t);
+            if (status && s_ble) s_theme_refused = true;
+        }
         return;
     }
     if (type == (LINK_HELLO | 0x80) && status == 0 && pn >= 5) {
@@ -1400,7 +1412,12 @@ static void link_rx(const uint8_t *p, int n) {
     }
 }
 
-bool radio_connected(void) { return s_open && s_keys; }
+bool radio_connected(void) { return (s_open || s_ble) && s_keys; }
+bool radio_via_ble(void) { return s_ble; }
+
+void radio_ble_rx(const uint8_t *p, size_t n) {
+    if (s_ble_rx) xStreamBufferSend(s_ble_rx, p, n, 0);
+}
 int radio_theme(void) { return radio_connected() ? s_radio_theme : -1; }
 
 static bool queue_frame(uint8_t type, const uint8_t *p, size_t n) {
@@ -1802,6 +1819,68 @@ static void session(void) {
     ESP_LOGI(TAG, "session ended: %u mirror reports, %u repeats, %u lost", reports, dups, lost);
 }
 
+/* TEST: the link over Bluetooth while it's connected and no RM-08 is on the USB */
+static void ble_session(void) {
+    set_status("radio over Bluetooth: opening the link");
+    xQueueReset(s_keys);
+    xStreamBufferReset(s_ble_rx);
+    s_fw_version[0] = 0;
+    s_link_sent = 0;
+    s_theme_refused = false;
+    s_ble = true;
+    link_open();
+    ui_main_changed();
+    ui_request_page(1); /* the Touch view: there's no mirror over Bluetooth */
+    int64_t asked_state = 0, asked_theme = 0, stats = esp_timer_get_time();
+    bool named = false;
+    while (ble_link_ready() && !s_open) {
+        int64_t now = esp_timer_get_time();
+        uint8_t k[2 + CMD_MAX];
+        while (xQueueReceive(s_keys, k, 0) == pdTRUE) {
+            if (k[0] == LINK_KEY)
+                ESP_LOGI(TAG, "key %d %s (Bluetooth)", k[2] == KEY_KNOB ? (int8_t)k[3] : k[2],
+                         k[2] == KEY_KNOB ? "(knob)" : k[3] == KEY_LONG ? "long" : "short");
+            else ESP_LOGI(TAG, "link 0x%02X (%u bytes, Bluetooth)", k[0], k[1]);
+            link_send(k[0], k + 2, k[1]);
+        }
+        ptt_step(now);
+        if (s_subscribed && now - s_subscribed > 5000000) subscribe(true);
+        /* the state events carry the changes; the whole record now and then, and quickly after a tune */
+        if (s_subscribed && now - asked_state > (now < s_state_fast ? 1000000 : 10000000)) {
+            link_send(LINK_STATE, NULL, 0);
+            asked_state = now;
+        }
+        if (s_subscribed && !s_theme_refused && now - asked_theme > 10000000) {
+            link_send(LINK_CMD, (const uint8_t *)THEME_GET, sizeof THEME_GET - 1);
+            asked_theme = now;
+        }
+        if (!named && s_fw_version[0]) {
+            char st[96];
+            snprintf(st, sizeof st, "Ferrite %s over Bluetooth", s_fw_version);
+            set_status(st);
+            named = true;
+        }
+        uint8_t b[128];
+        size_t n = xStreamBufferReceive(s_ble_rx, b, sizeof b, pdMS_TO_TICKS(20));
+        if (n) { link_rx(b, n); ui_activity(); }
+        if (now - stats > 10000000) {
+            ESP_LOGI(TAG, "Bluetooth link: live view %u events, %u resyncs; state %u events%s; bad frames %u",
+                     s_lv_events, s_lv_resyncs, s_st_events, s_st_ok ? "" : " (no record)", s_link_bad);
+            stats = now;
+        }
+    }
+    s_ptt_until = 0;
+    if (s_ptt_keyed) ptt_step(esp_timer_get_time()); /* OFF, if the link is still there */
+    s_ptt_keyed = false;
+    s_ble = false;
+    s_lv_ok = false;
+    s_st_ok = false;
+    s_subscribed = 0;
+    ui_main_changed();
+    set_status(s_open ? "RM-08 on the USB" : "no radio (Bluetooth radio gone)");
+    ESP_LOGI(TAG, "Bluetooth session ended");
+}
+
 static void client_task(void *arg) {
     usb_host_client_config_t cc = {.is_synchronous = false, .max_num_event_msg = 5,
                                    .async = {.client_event_callback = client_cb}};
@@ -1886,6 +1965,8 @@ static void session_task(void *arg) {
         } else if (s_open) {
             told = false;
             session();
+        } else if (ble_link_ready()) {
+            ble_session();
         }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -1900,6 +1981,7 @@ void radio_start(void) {
     s_mb_q = xQueueCreate(MB_XFERS, sizeof(usb_transfer_t *));
     s_talk_buf = xStreamBufferCreate(16000, TALK_PKT);
     s_keys = xQueueCreate(16, 2 + CMD_MAX);
+    s_ble_rx = xStreamBufferCreate(2048, 1);
     s_out_done = xSemaphoreCreateBinary();
     nvs_handle_t h;
     uint8_t on = 0;

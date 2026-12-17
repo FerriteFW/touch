@@ -7,9 +7,9 @@
  * needs its own sdkconfig.defaults.<board> as well as an entry here.
  *
  * Adding a board: copy a block below, fill in its pins and panel, add it to the choice in Kconfig.projbuild.
- * Limits today: the screens are drawn for 1024x600 (the classic view's button art and the Touch layout), and the
- * frame buffer is written rotated 180 (the panel is mounted upside down). Another size or rotation needs that
- * work first: the #errors below say so rather than drawing a broken screen. */
+ * Limits today: the screens are drawn for 1024x600 (the classic view's button art and the Touch layout); another size
+ * needs that work first: the #error below says so rather than drawing a broken screen. BOARD_ROTATE_180: the frame
+ * buffer written turned (a panel mounted upside down) or as it scans (FB_X/FB_Y below). */
 
 #if __has_include("sdkconfig.h")
 #include "sdkconfig.h"
@@ -66,6 +66,54 @@
 #define BOARD_SPK_DOUT 9
 #define BOARD_SPK_PA 53 /* the speaker amplifier's enable, active high */
 
+#elif defined(CONFIG_RM08HEAD_BOARD_CROWPANEL_10_V1) || defined(CONFIG_RM08HEAD_BOARD_CROWPANEL_10_V2)
+/* Elecrow CrowPanel Advanced 10.1" ESP32-P4 (DHE04310D): 10.1" EK79007 over 2-lane MIPI-DSI, 1024x600, not turned
+ * (drawn as it scans), GT911 touch, ESP32-C6 on SDIO with D0-D3 the other way round from the Guition's
+ * (boards/crowpanel-10*.defaults), no Ethernet. From Elecrow's repository (Elecrow-RD/CrowPanel-Advanced-10.1inch-
+ * ESP32-P4-HMI-AI-Display-1024x600-IPS-Touch-Screen): example/V1.2 and V2.0, idf-code Lesson07 (panel), 05 (touch),
+ * 12 (audio), 17 (C6), and V2.0's ESPHome configuration.
+ *   V1.x: ESP32-P4 before v3, an NS4168 I2S amplifier (no codec), the C6's reset on 54.
+ *   V2.0: ESP32-P4 v3.2, an ES8311 codec at 0x18 on the touch's bus, the C6's reset on 32. */
+#define BOARD_HAS_DISPLAY 1
+#define BOARD_HAS_TOUCH 1
+#define BOARD_HAS_SPEAKER 1
+#define BOARD_HAS_ETH 0
+#define DISP_W 1024
+#define DISP_H 600
+#define BOARD_ROTATE_180 0 /* Elecrow's own UI runs it unturned, touch unswapped */
+#define BOARD_LCD_EK79007 1
+#define BOARD_LCD_RST -1 /* not driven by Elecrow's code */
+#define BOARD_LCD_BL 31  /* PWM, active high (30 kHz in Elecrow's) */
+#define BOARD_LCD_LDO_CHAN 3
+#define BOARD_LCD_LDO_MV 2500
+#define BOARD_LDO2_CHAN 4 /* the IO domain, as Elecrow's main.c */
+#define BOARD_LDO2_MV 3300
+#define BOARD_LCD_LANES 2
+#define BOARD_LCD_LANE_MBPS 900
+#define BOARD_LCD_DPI_MHZ 51
+#define BOARD_LCD_HSYNC_PULSE 70
+#define BOARD_LCD_HSYNC_BACK 160
+#define BOARD_LCD_HSYNC_FRONT 160
+#define BOARD_LCD_VSYNC_PULSE 10
+#define BOARD_LCD_VSYNC_BACK 23
+#define BOARD_LCD_VSYNC_FRONT 12
+#define BOARD_TOUCH_SDA 45
+#define BOARD_TOUCH_SCL 46
+#define BOARD_TOUCH_TURNED 0
+#define BOARD_SPK_BCLK 22
+#define BOARD_SPK_WS 21
+#define BOARD_SPK_DOUT 23
+#define BOARD_SPK_PA 30 /* the amplifier's enable/CTRL, active low */
+#define BOARD_SPK_PA_ACTIVE_LOW 1
+#if defined(CONFIG_RM08HEAD_BOARD_CROWPANEL_10_V2)
+#define BOARD_NAME "CrowPanel 10.1 V2"
+#define BOARD_SPK_MCLK 24
+#else
+#define BOARD_NAME "CrowPanel 10.1 V1"
+#define BOARD_SPK_MCLK -1
+#define BOARD_SPK_CODEC 0 /* an NS4168 on I2S: samples straight out, the volume in software */
+#endif
+
 #else /* CONFIG_RM08HEAD_BOARD_JC1060P470_V2, the default (also the host renderer's) */
 /* Guition JC1060P470 V2 (2026 "New Panel"): 7" JD9165 over 2-lane MIPI-DSI, 1024x600, GT911 touch, IP101 PHY */
 #define BOARD_NAME "JC1060P470 V2"
@@ -107,10 +155,30 @@
 #ifndef BOARD_LCD_BL_ACTIVE_LOW
 #define BOARD_LCD_BL_ACTIVE_LOW 0
 #endif
+#ifndef BOARD_LDO2_CHAN
+#define BOARD_LDO2_CHAN 0 /* none: a second LDO channel some boards power their IO from */
+#define BOARD_LDO2_MV 0
+#endif
+#ifndef BOARD_SPK_CODEC
+#define BOARD_SPK_CODEC 1 /* an ES8311; 0 a plain I2S amplifier */
+#endif
+#ifndef BOARD_SPK_PA_ACTIVE_LOW
+#define BOARD_SPK_PA_ACTIVE_LOW 0
+#endif
+
+/* The frame buffer's row and column for a point as the user sees it (draw.c, display.c) */
+#if BOARD_ROTATE_180
+#define FB_Y(y) (DISP_H - 1 - (y))
+#define FB_X(x) (DISP_W - 1 - (x))
+#define FB_RX(x, w) (DISP_W - (x) - (w)) /* a rect's left column in the frame buffer */
+#define FB_RY(y, h) (DISP_H - (y) - (h))
+#else
+#define FB_Y(y) (y)
+#define FB_X(x) (x)
+#define FB_RX(x, w) (x)
+#define FB_RY(y, h) (y)
+#endif
 
 #if DISP_W != 1024 || DISP_H != 600
 #error "the screens are drawn for 1024x600: another size needs the layouts reworked first"
-#endif
-#if !BOARD_ROTATE_180
-#error "draw.c writes the frame buffer rotated 180: an unrotated panel needs that made a setting first"
 #endif

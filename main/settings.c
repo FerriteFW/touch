@@ -311,7 +311,7 @@ static void connect_values(bool all) {
     text(x, y, "Access code", DIM, 0);
     text(x + 200, y, access_code(), access_required() ? TEXT : SUB, 0);
     y += 46;
-    text(x, y, access_required() ? "Needed for keys, PTT and updates (not CAT)." : "Not needed: anyone on the network can use it.",
+    text(x, y, access_required() ? "Needed for keys, PTT and updates." : "Anyone on the network can use it.",
          access_required() ? SUB : WARN, 500);
     y += 50;
     btn(B_CODE_ON, x, y, 220, 52, "Code needed", access_required());

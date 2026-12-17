@@ -2,6 +2,7 @@
  * over HTTP. The display and the RM-08 USB link are built on top of this. */
 #include <stdio.h>
 #include <string.h>
+#include "ble.h"
 
 #include "esp_event.h"
 #include "esp_hosted.h"
@@ -81,6 +82,7 @@ static void on_network(void) {
     netlog_start_server();
     web_start();
     cat_start();
+    ble_start(); /* the ble-test build only (ble.c) */
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(CONFIG_RM08HEAD_HOSTNAME);
         mdns_instance_name_set("RM-08 remote head");

@@ -1,4 +1,4 @@
-/* Drawing into the frame buffer (g_fb, 1024x600 RGB565, rotated 180: coordinates here are as the user sees the
+/* Drawing into the frame buffer (g_fb, 1024x600 RGB565, turned 180 where board.h says so: coordinates here are as the user sees the
  * screen): fills, blits, rounded rectangles and text. No hardware: display.c points g_fb at the panel's buffer (or
  * its back buffer) and gives draw_sync; tools/host builds the same file on the PC to render pages to PNG. */
 #include <stddef.h>
@@ -9,14 +9,19 @@
 
 uint16_t *g_fb;
 void draw_sync(int y0, int y1); /* frame-buffer rows y0..y1 changed (display.c: cache write-back) */
+/* rows top..bottom as the user sees them changed */
+static void sync_user(int top, int bottom) {
+    int a = FB_Y(top), b = FB_Y(bottom);
+    draw_sync(a < b ? a : b, a < b ? b : a);
+}
 
 void display_fill(int x, int y, int w, int h, uint16_t c) {
     if (!g_fb) return;
     for (int r = 0; r < h; r++) {
-        uint16_t *row = g_fb + (DISP_H - 1 - (y + r)) * DISP_W;
-        for (int k = 0; k < w; k++) row[DISP_W - 1 - (x + k)] = c;
+        uint16_t *row = g_fb + FB_Y(y + r) * DISP_W;
+        for (int k = 0; k < w; k++) row[FB_X(x + k)] = c;
     }
-    draw_sync(DISP_H - y - h, DISP_H - 1 - y);
+    if (h > 0) sync_user(y, y + h - 1);
 }
 
 /* images (the logo, icons) in the Touch view's theme. Night: red by their brightness, the near-black of their boxes to
@@ -46,16 +51,16 @@ void display_blit_scaled(const uint16_t *src, int w, int sx, int sy, int sw, int
         const uint16_t *in = src + (sy + r) * w + sx;
         for (int s = 0; s < scale; s++) {
             int y = dy + (sy + r) * scale + s;
-            uint16_t *row = g_fb + (DISP_H - 1 - y) * DISP_W;
-            int x = DISP_W - 1 - (dx + sx * scale);
+            uint16_t *row = g_fb + FB_Y(y) * DISP_W;
+            int x = FB_X(dx + sx * scale), step = BOARD_ROTATE_180 ? -1 : 1;
             for (int k = 0; k < sw; k++) {
                 uint16_t c = s_tint ? tint(in[k]) : in[k];
-                for (int t = 0; t < scale; t++) row[x--] = c;
+                for (int t = 0; t < scale; t++, x += step) row[x] = c;
             }
         }
     }
     int top = dy + sy * scale, bottom = dy + (sy + sh) * scale - 1;
-    draw_sync(DISP_H - 1 - bottom, DISP_H - 1 - top);
+    if (bottom >= top) sync_user(top, bottom);
 }
 
 /* ---- text (main/font.bin: Barlow, FONT_H rows, chars FONT_FIRST..FONT_LAST) and icons ---- */
@@ -150,14 +155,14 @@ static int text_f(font_t *ft, int x, int y, const char *s, uint16_t fg, uint16_t
         for (int r = 0; r < H * scale; r++) {
             int yy = y + r;
             if (yy < 0 || yy >= DISP_H) continue;
-            uint16_t *row = g_fb + (DISP_H - 1 - yy) * DISP_W;
+            uint16_t *row = g_fb + FB_Y(yy) * DISP_W;
             const uint8_t *a = g + 1 + (r / scale) * w;
             for (int k = 0; k < w * scale; k++) {
                 int xx = x + k;
                 if (xx < 0 || xx >= DISP_W) continue;
                 uint8_t al = a[k / scale];
-                if (al) row[DISP_W - 1 - xx] = al == 255 ? fg : blend(fg, bg, al);
-                else row[DISP_W - 1 - xx] = bg;
+                if (al) row[FB_X(xx)] = al == 255 ? fg : blend(fg, bg, al);
+                else row[FB_X(xx)] = bg;
             }
         }
         x += w * scale;
@@ -166,7 +171,7 @@ static int text_f(font_t *ft, int x, int y, const char *s, uint16_t fg, uint16_t
         int y1 = y + H * scale - 1;
         if (y1 >= DISP_H) y1 = DISP_H - 1;
         if (y < 0) y = 0;
-        draw_sync(DISP_H - 1 - y1, DISP_H - 1 - y);
+        sync_user(y, y1);
     }
     return x;
 }
@@ -199,10 +204,10 @@ void display_round_rect(int x, int y, int w, int h, int r, uint16_t c) {
         }
         int yy = y + row;
         if (yy < 0 || yy >= DISP_H) continue;
-        uint16_t *line = g_fb + (DISP_H - 1 - yy) * DISP_W;
+        uint16_t *line = g_fb + FB_Y(yy) * DISP_W;
         for (int k = x + inset; k < x + w - inset; k++)
-            if (k >= 0 && k < DISP_W) line[DISP_W - 1 - k] = c;
+            if (k >= 0 && k < DISP_W) line[FB_X(k)] = c;
     }
-    int y1 = y + h - 1 < DISP_H ? y + h - 1 : DISP_H - 1;
-    draw_sync(DISP_H - 1 - y1, DISP_H - 1 - y);
+    int y0 = y < 0 ? 0 : y, y1 = y + h - 1 < DISP_H ? y + h - 1 : DISP_H - 1;
+    if (y1 >= y0) sync_user(y0, y1);
 }

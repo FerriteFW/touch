@@ -1,4 +1,5 @@
 #include "web.h"
+#include "ble.h"
 #include "access.h"
 #include "net.h"
 
@@ -775,18 +776,28 @@ static esp_err_t h_panel_bmp(httpd_req_t *r) {
     v = DISP_H; memcpy(hd + 22, &v, 4);
     hd[26] = 1; hd[28] = 24;
     memcpy(hd + 34, &img, 4);
+    /* the whole screen copied first (under the display lock), so a slow download doesn't mix frames drawn while
+     * it goes out; row by row from the live screen only if PSRAM is short */
+    uint16_t *snap = heap_caps_malloc(DISP_W * DISP_H * 2, MALLOC_CAP_SPIRAM);
+    if (snap) {
+        display_lock();
+        for (int y = 0; y < DISP_H; y++) display_read_row(y, snap + y * DISP_W);
+        display_unlock();
+    }
     httpd_resp_set_type(r, "image/bmp");
     httpd_resp_send_chunk(r, (const char *)hd, sizeof hd);
     for (int y = DISP_H - 1; y >= 0; y--) {
-        display_read_row(y, row);
+        if (snap) memcpy(row, snap + y * DISP_W, sizeof row);
+        else display_read_row(y, row);
         for (int x = 0; x < DISP_W; x++) {
             uint16_t p = row[x];
             out[x * 3] = (p & 0x1F) << 3;
             out[x * 3 + 1] = (p >> 5 & 0x3F) << 2;
             out[x * 3 + 2] = (p >> 11) << 3;
         }
-        if (httpd_resp_send_chunk(r, (const char *)out, sizeof out) != ESP_OK) return ESP_FAIL;
+        if (httpd_resp_send_chunk(r, (const char *)out, sizeof out) != ESP_OK) { free(snap); return ESP_FAIL; }
     }
+    free(snap);
     return httpd_resp_send_chunk(r, NULL, 0);
 }
 
@@ -1000,6 +1011,34 @@ static esp_err_t h_ota(httpd_req_t *r) {
     return ESP_OK;
 }
 
+/* TEST (ble.c, the ble-test build): GET /ble the scan and the radio's state; POST /ble/scan, /ble/connect?addr=,
+ * /ble/disconnect */
+static esp_err_t h_ble(httpd_req_t *r) {
+    char *b = malloc(3072);
+    if (!b) return httpd_resp_send_500(r);
+    int n = ble_status_json(b, 3072);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_send(r, b, n);
+    free(b);
+    return ESP_OK;
+}
+
+static esp_err_t h_ble_do(httpd_req_t *r) {
+    if (!authorised(r)) return ESP_OK;
+    const char *err = NULL;
+    if (strstr(r->uri, "/ble/scan")) err = ble_scan();
+    else if (strstr(r->uri, "/ble/disconnect")) ble_disconnect(false);
+    else if (strstr(r->uri, "/ble/forget")) ble_disconnect(true);
+    else {
+        char q[64], a[24] = "";
+        if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) httpd_query_key_value(q, "addr", a, sizeof a);
+        err = ble_connect(a);
+    }
+    if (err) { httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, err); return ESP_OK; }
+    httpd_resp_sendstr(r, "ok\n");
+    return ESP_OK;
+}
+
 static const httpd_uri_t URIS[] = {
     {.uri = "/", .method = HTTP_GET, .handler = h_root},
     {.uri = "/info", .method = HTTP_GET, .handler = h_info},
@@ -1034,6 +1073,11 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/reboot", .method = HTTP_POST, .handler = h_reboot},
     {.uri = "/wifi", .method = HTTP_POST, .handler = h_wifi},
     {.uri = "/ota", .method = HTTP_POST, .handler = h_ota},
+    {.uri = "/ble", .method = HTTP_GET, .handler = h_ble},
+    {.uri = "/ble/scan", .method = HTTP_POST, .handler = h_ble_do},
+    {.uri = "/ble/connect", .method = HTTP_POST, .handler = h_ble_do},
+    {.uri = "/ble/disconnect", .method = HTTP_POST, .handler = h_ble_do},
+    {.uri = "/ble/forget", .method = HTTP_POST, .handler = h_ble_do},
     {.uri = "/listen", .method = HTTP_GET, .handler = h_listen, .is_websocket = true},
     {.uri = "/talk", .method = HTTP_GET, .handler = h_talk, .is_websocket = true},
     {.uri = "/screen", .method = HTTP_GET, .handler = h_screen, .is_websocket = true},

@@ -194,6 +194,11 @@
         <h3>Waveshare ESP32-P4-WIFI6-Touch-LCD-7B</h3>
         <p>7", 1024×600, ESP32-P4 with an ESP32-C6. No Ethernet. <span class="soon">NEW: NOT YET TESTED</span></p>
         <span class="chip">ESP32-P4 v3</span></label>
+      <label class="board"><input type="radio" name="board" value="crowpanel-10">
+        <h3>Elecrow CrowPanel Advanced 10.1" ESP32-P4</h3>
+        <p>10.1", 1024×600, ESP32-P4 with an ESP32-C6. No Ethernet. Hardware V1.x and V2.0: the installer picks the
+          right build for the chip it finds. <span class="soon">NEW: NOT YET TESTED</span></p>
+        <span class="chip">ESP32-P4 before v3 or v3</span></label>
     </div>
     <p class="note" style="margin:0 0 24px">The installer checks the chip and refuses a panel that doesn't match the
       one you picked.</p>
@@ -277,7 +282,8 @@
       for (const o of themes) o.setAttribute("aria-pressed", o === b);
       $("hero").src = `img/touch-${b.dataset.t}.png`;
     };
-  const NAMES = { "jc1060p470": "Guition JC1060P470 V2", "waveshare-7b": "Waveshare ESP32-P4-WIFI6-Touch-LCD-7B" };
+  const NAMES = { "jc1060p470": "Guition JC1060P470 V2", "waveshare-7b": "Waveshare ESP32-P4-WIFI6-Touch-LCD-7B",
+                  "crowpanel-10": "Elecrow CrowPanel Advanced 10.1\" ESP32-P4" };
   function pick(board) {
     const url = `firmware/manifest-${board}.json`;
     $("btn").setAttribute("manifest", url);

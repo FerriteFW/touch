@@ -61,22 +61,30 @@ Ethernet pins. The board is picked in menuconfig (rm08head > Board).
 - **Waveshare ESP32-P4-WIFI6-Touch-LCD-7B**: `./head build waveshare-7b`. 7" 1024x600 (EK79007), the same C6 and
   speaker pins, no Ethernet, ESP32-P4 v3 silicon. It ships its C6 on esp_hosted 1.4.x; the setup image's 2.x host
   speaks to it (same RPC numbers and packet header) and brings it to 3.1.0. Not yet tested on the board.
+- **Elecrow CrowPanel Advanced 10.1" ESP32-P4**: `./head build crowpanel-10` (hardware V1.x: pre-v3 ESP32-P4, an
+  NS4168 I2S amplifier with no codec, the C6's reset on 54) or `./head build crowpanel-10-v2` (V2.0: ESP32-P4 v3.2,
+  an ES8311, the C6's reset on 32). 10.1" 1024x600 EK79007, drawn unturned (`BOARD_ROTATE_180 0`), GT911 touch on
+  45/46, the C6's SDIO data lines the other way round (D0=17 .. D3=14), no Ethernet. From Elecrow's own examples
+  (V1.2 and V2.0) and its ESPHome configuration. Not yet tested on the board.
 - **No screen**: `./head build headless` (into `build-headless/`). A P4 + C6 board on the radio's USB, used from
   the browser page, CAT and OTA, with Listen in the browser in place of a speaker. The settings that the panel
   only lets you change on its own screen are typed on the USB-C serial console instead (`./head monitor`):
   `code` shows the access code (on that port only, never in the network log), `rf on|off` and `cat on|off`.
 
 Another board: add a block to `board.h`, its choice to `main/Kconfig.projbuild` and, if its C6 sits on other
-pins, a `boards/<name>.defaults`. Today's screens are drawn for 1024x600 in a frame buffer rotated 180, and
-`board.h` refuses to build anything else until that is reworked (some 7" panels are 800x480).
+pins, a `boards/<name>.defaults` (it serves the setup image too: give its esp_hosted 2.12 pin names as well). The
+frame buffer is written turned 180 or not (`BOARD_ROTATE_180`); the screens are drawn for 1024x600, and `board.h`
+refuses another size until the layouts are reworked (some 7" panels are 800x480). `HOST_CFLAGS=-DCONFIG_RM08HEAD_BOARD_...
+tools/host/render.sh` renders as another board.
 
 ## Releases
 
     ./head release 0.1.0-beta.1   # -> dist/0.1.0-beta.1/
 
 A release is built clean (nothing from `secrets/`; `tools/release.py` refuses an image that contains any of its
-values) for every board with a screen, and has, per board (`jc1060p470`, `waveshare-7b`), two images and the web
-loader's `manifest-BOARD.json` (limited to that board's silicon, so the loader refuses the wrong chip):
+values) for every board with a screen, and has, per board (`jc1060p470`, `waveshare-7b`, and `crowpanel-10` with
+a build for each of its two chips), two images per build and the web loader's `manifest-BOARD.json` (each build
+limited to its silicon: the loader writes the one for the chip it finds and refuses any other):
 
 - **`ferrite-touch-VERSION-BOARD-install.bin`**, for the web loader (`site/`, ESP Web Tools), written from 0x2000:
   the bootloader, the partition table, a blank otadata, the **setup image** in `ota_0` and Ferrite Touch in `ota_1`.

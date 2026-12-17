@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     fprintf(o, "P6\n%d %d\n255\n", DISP_W, DISP_H);
     for (int y = 0; y < DISP_H; y++)
         for (int x = 0; x < DISP_W; x++) { /* the buffer is rotated 180 */
-            uint16_t c = fb[(DISP_H - 1 - y) * DISP_W + (DISP_W - 1 - x)];
+            uint16_t c = fb[FB_Y(y) * DISP_W + FB_X(x)];
             unsigned char px[3] = {(c >> 11) * 255 / 31, ((c >> 5) & 63) * 255 / 63, (c & 31) * 255 / 31};
             fwrite(px, 1, 3, o);
         }

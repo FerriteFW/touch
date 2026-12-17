@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "driver/i2c_master.h"
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "board.h"
 #include "es8311_codec.h"
@@ -28,6 +29,7 @@ static const char *TAG = "audio";
 
 static StreamBufferHandle_t s_buf;
 static esp_codec_dev_handle_t s_dev;
+static i2s_chan_handle_t s_tx; /* a board with no codec (BOARD_SPK_CODEC 0): samples straight to the amplifier */
 static int s_vol = 70;
 static volatile unsigned s_in_bytes, s_dropped, s_underruns, s_played, s_steer_drop, s_steer_dup;
 static volatile int s_peak, s_peak_shown;      /* loudest sample from the radio, this second / the last */
@@ -49,6 +51,16 @@ void audio_push(const uint8_t *pcm, size_t n) {
     if (xStreamBufferSend(s_buf, pcm, n, 0) != n) s_dropped += n;
 }
 
+/* 10 ms out to the speaker: through the codec (its own volume), or straight to the amplifier scaled here */
+static void __attribute__((unused)) out(int16_t *chunk) {
+    if (s_dev) { esp_codec_dev_write(s_dev, chunk, CHUNK); return; }
+    if (!s_tx) return;
+    int g = s_vol * s_vol; /* a rough loudness curve, 0..10000 */
+    for (int i = 0; i < CHUNK / 2; i++) chunk[i] = (int16_t)(chunk[i] * g / 10000);
+    size_t done;
+    i2s_channel_write(s_tx, chunk, CHUNK, &done, portMAX_DELAY);
+}
+
 static void __attribute__((unused)) task(void *arg) { /* unused on a board with no speaker */
     static int16_t chunk[CHUNK / 2];
     bool playing = false;
@@ -60,7 +72,7 @@ static void __attribute__((unused)) task(void *arg) { /* unused on a board with 
                 ph += 2 * 3.14159265f * s_tone_hz / RATE;
                 if (ph > 2 * 3.14159265f) ph -= 2 * 3.14159265f;
             }
-            esp_codec_dev_write(s_dev, chunk, CHUNK);
+            out(chunk);
             xStreamBufferReset(s_buf);
             s_tone_left--;
             continue;
@@ -68,7 +80,7 @@ static void __attribute__((unused)) task(void *arg) { /* unused on a board with 
         size_t have = xStreamBufferBytesAvailable(s_buf);
         if (!playing && have < PREBUFFER) {
             memset(chunk, 0, sizeof chunk);
-            esp_codec_dev_write(s_dev, chunk, CHUNK); /* silence keeps the I2S clock steady */
+            out(chunk); /* silence keeps the I2S clock steady */
             continue;
         }
         playing = true;
@@ -104,7 +116,7 @@ static void __attribute__((unused)) task(void *arg) { /* unused on a board with 
         } else {
             memcpy(chunk, in, CHUNK);
         }
-        esp_codec_dev_write(s_dev, chunk, CHUNK);
+        out(chunk);
         s_played += CHUNK;
     }
 }
@@ -139,8 +151,10 @@ void audio_start(void *i2c_bus) {
     (void)i2c_bus;
     return;
 #else
+#if BOARD_SPK_CODEC
     if (!i2c_bus) { ESP_LOGE(TAG, "no I2C bus"); return; }
-    { /* what answers on the bus (the ES8311 should, at 0x18) */
+#endif
+    if (i2c_bus) { /* what answers on the bus (the ES8311 should, at 0x18) */
         char found[96] = "";
         for (int a = 0x08; a < 0x78; a++)
             if (i2c_master_probe(i2c_bus, a, 20) == ESP_OK)
@@ -163,17 +177,30 @@ void audio_start(void *i2c_bus) {
         .gpio_cfg = {.mclk = BOARD_SPK_MCLK, .bclk = BOARD_SPK_BCLK, .ws = BOARD_SPK_WS, .dout = BOARD_SPK_DOUT,
                      .din = I2S_GPIO_UNUSED},
     };
+#if !BOARD_SPK_CODEC
+    sc.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH; /* the mono samples on both: the amplifier may play either side */
+#endif
     if (i2s_channel_init_std_mode(tx, &sc) != ESP_OK || i2s_channel_enable(tx) != ESP_OK) {
         ESP_LOGE(TAG, "i2s init failed");
         return;
     }
+#if !BOARD_SPK_CODEC
+    gpio_config_t pa = {.pin_bit_mask = 1ULL << BOARD_SPK_PA, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&pa);
+    gpio_set_level(BOARD_SPK_PA, BOARD_SPK_PA_ACTIVE_LOW ? 0 : 1);
+    s_tx = tx;
+    s_buf = xStreamBufferCreate(48 * CHUNK, 1);
+    xTaskCreatePinnedToCore(task, "audio", 4096, NULL, 8, NULL, 1);
+    ESP_LOGI(TAG, "I2S amplifier up: 16 kHz mono to the speaker, volume %d%%", s_vol);
+    return;
+#else
     audio_codec_i2s_cfg_t ic = {.port = I2S_NUM_0, .tx_handle = tx};
     const audio_codec_data_if_t *data_if = audio_codec_new_i2s_data(&ic);
     audio_codec_i2c_cfg_t cc2 = {.port = 0, .addr = ES8311_CODEC_DEFAULT_ADDR, .bus_handle = i2c_bus};
     const audio_codec_ctrl_if_t *ctrl_if = audio_codec_new_i2c_ctrl(&cc2);
     const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
     es8311_codec_cfg_t ec = {.ctrl_if = ctrl_if, .gpio_if = gpio_if, .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
-                             .pa_pin = BOARD_SPK_PA, .use_mclk = true};
+                             .pa_pin = BOARD_SPK_PA, .pa_reverted = BOARD_SPK_PA_ACTIVE_LOW, .use_mclk = true};
     const audio_codec_if_t *codec_if = es8311_codec_new(&ec);
     if (!codec_if) { ESP_LOGE(TAG, "ES8311 not answering"); return; }
     esp_codec_dev_cfg_t dc = {.dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = codec_if, .data_if = data_if};
@@ -184,6 +211,7 @@ void audio_start(void *i2c_bus) {
     s_buf = xStreamBufferCreate(48 * CHUNK, 1);
     xTaskCreatePinnedToCore(task, "audio", 4096, NULL, 8, NULL, 1);
     ESP_LOGI(TAG, "ES8311 up: 16 kHz mono to the speaker, volume %d%%", s_vol);
+#endif /* BOARD_SPK_CODEC */
 #endif
 }
 

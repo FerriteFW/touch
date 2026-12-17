@@ -11,6 +11,8 @@ const char *radio_status(void);
 const uint16_t *radio_mirror(int *w, int *h);
 #include <stdbool.h>
 bool radio_connected(void);       /* a Ferrite session is open */
+bool radio_via_ble(void);         /* TEST: that session is over Bluetooth (ble.c) */
+void radio_ble_rx(const uint8_t *p, size_t n); /* ble.c: bytes from the radio over Bluetooth */
 int radio_theme(void);            /* the radio's theme (0 7 1): 0 dark, 1 daylight, 2 night red, 3 cyberpunk; -1 unknown */
 void radio_key(int code, bool long_press); /* a face key (buttons.h codes) */
 void radio_knob(int steps);

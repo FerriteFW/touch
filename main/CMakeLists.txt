@@ -1,10 +1,10 @@
 idf_component_register(
-    SRCS "main.c" "netlog.c" "wifi.c" "web.c" "console.c" "display.c" "draw.c" "radio.c" "touch.c" "ui.c" "audio.c" "net.c" "settings.c" "live.c" "health.c" "cat.c" "mcp.c" "tls.c" "drive.c" "touchview.c" "access.c"
+    SRCS "main.c" "netlog.c" "wifi.c" "web.c" "console.c" "display.c" "draw.c" "radio.c" "touch.c" "ui.c" "audio.c" "net.c" "settings.c" "live.c" "health.c" "cat.c" "mcp.c" "tls.c" "drive.c" "touchview.c" "access.c" "ble.c"
     INCLUDE_DIRS "."
     EMBED_FILES "splash.rle" "layout.rle" "layout_down.rle" "layout_mic.rle" "layout_mic_down.rle" "logo_anim.bin" "icons.bin" "font.bin" "font_mid.bin" "font_big.bin" "font_t.bin" "font_tb.bin" "font_n.bin" "font_dm.bin" "font_dl.bin"
     REQUIRES esp_wifi esp_netif esp_event nvs_flash esp_http_server app_update
              esp_partition espcoredump esp_driver_usb_serial_jtag esp_timer esp_app_format
-             esp_lcd esp_driver_ledc esp_driver_gpio esp_mm esp_hw_support usb esp_driver_i2c esp_driver_i2s esp_eth json esp_https_server mbedtls
+             esp_lcd esp_driver_ledc esp_driver_gpio esp_mm esp_hw_support usb esp_driver_i2c esp_driver_i2s esp_eth json esp_https_server mbedtls bt
 )
 
 # the web page, gzipped at build time and served as it is (web.c h_root)

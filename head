@@ -47,7 +47,7 @@ case "$cmd" in
         (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=8 \
             cargo build --release --target riscv32imafc-unknown-none-elf --quiet) || exit 1
         # every board with a screen (tools/release.py's BOARDS): "" is the Guition, the default
-        for board in "" waveshare-7b; do
+        for board in "" waveshare-7b crowpanel-10 crowpanel-10-v2; do
             d=build-release${board:+-$board}; bd=${board:+-D BOARD=$board}
             rm -rf "$d" "setup/$d"
             idf_in . idf.py -B "$d" -D SDKCONFIG="$d/sdkconfig" -D RELEASE_VERSION="$v" $bd build || exit 1
