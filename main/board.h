@@ -19,6 +19,7 @@
 /* No screen: a P4 + C6 board on the radio's USB, run from the browser page, CAT and OTA. Same pins as the
  * JC1060P470 for the rest (C6, Ethernet), with nothing on the display or touch. */
 #define BOARD_NAME "headless"
+#define BOARD_KEY "" /* no release build: no update check */
 #define BOARD_HAS_DISPLAY 0
 #define BOARD_HAS_TOUCH 0
 #define BOARD_HAS_SPEAKER 0 /* listen in the browser */
@@ -35,6 +36,7 @@
  * ESP32-C6 on the same SDIO pins as the Guition, no Ethernet. ESP32-P4 v3 silicon (boards/waveshare-7b.defaults).
  * From Waveshare's board definition (waveshare/waveshare_boards, esp32_p4_wifi6_touch_lcd_7b) and its examples. */
 #define BOARD_NAME "Waveshare 7B"
+#define BOARD_KEY "waveshare-7b" /* the release's manifest-KEY.json (tools/release.py) */
 #define BOARD_HAS_DISPLAY 1
 #define BOARD_HAS_TOUCH 1
 #define BOARD_HAS_SPEAKER 1
@@ -107,9 +109,11 @@
 #define BOARD_SPK_PA_ACTIVE_LOW 1
 #if defined(CONFIG_RM08HEAD_BOARD_CROWPANEL_10_V2)
 #define BOARD_NAME "CrowPanel 10.1 V2"
+#define BOARD_KEY "crowpanel-10"
 #define BOARD_SPK_MCLK 24
 #else
 #define BOARD_NAME "CrowPanel 10.1 V1"
+#define BOARD_KEY "crowpanel-10"
 #define BOARD_SPK_MCLK -1
 #define BOARD_SPK_CODEC 0 /* an NS4168 on I2S: samples straight out, the volume in software */
 #endif
@@ -117,6 +121,7 @@
 #else /* CONFIG_RM08HEAD_BOARD_JC1060P470_V2, the default (also the host renderer's) */
 /* Guition JC1060P470 V2 (2026 "New Panel"): 7" JD9165 over 2-lane MIPI-DSI, 1024x600, GT911 touch, IP101 PHY */
 #define BOARD_NAME "JC1060P470 V2"
+#define BOARD_KEY "jc1060p470"
 #define BOARD_HAS_DISPLAY 1
 #define BOARD_HAS_TOUCH 1
 #define BOARD_HAS_SPEAKER 1

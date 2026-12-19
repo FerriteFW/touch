@@ -74,10 +74,17 @@ const uint16_t *radio_mirror(int *w, int *h) {
     return s_px;
 }
 
+/* the status goes into /status's and /info's JSON as it is, and USB product strings are the device's own: no double
+ * quote, backslash or control character survives (a quote becomes ', the rest a space) */
 static void set_status(const char *s) {
     strlcpy(s_status, s, sizeof s_status);
-    ESP_LOGI(TAG, "%s", s);
+    for (char *c = s_status; *c; c++) {
+        if (*c == '"') *c = '\'';
+        else if (*c == '\\' || (unsigned char)*c < 0x20) *c = ' ';
+    }
+    ESP_LOGI(TAG, "%s", s_status);
 }
+
 
 /* ---- framing (drivers/at32-usbd/src/frame.rs) ---- */
 
@@ -312,6 +319,9 @@ static volatile bool s_bridge_want;        /* one asked: the session stops the m
 static volatile int64_t s_bridge_last;     /* when it last let go: the head waits before its own session */
 static radio_bridge_rx_t s_bridge_rx;
 static char s_product[40];
+/* the RM-08's three faces on USB, by product string (seen Dec 16, 2026): Ferrite, the stock app ("Custm HID"),
+ * the stock bootloader ("KD32 Custm HID": it refuses CPS commands with 0xE5) */
+static bool product_is_bootloader(void) { return strncmp(s_product, "KD32", 4) == 0; }
 static usb_transfer_t *s_ctrl_out;         /* SET_REPORT, for a device with no interrupt OUT endpoint */
 static SemaphoreHandle_t s_ctrl_done;
 static volatile unsigned s_bridge_in, s_bridge_out;
@@ -406,7 +416,7 @@ static void watch_out(const uint8_t *r) {
     if (r[0] != 0xF0 || r[1] < 5) return;
     uint8_t cmd = r[2];
     uint16_t arg = r[3] << 8 | r[4];
-    bool boot = strcmp(s_product, "Ferrite") != 0;
+    bool boot = product_is_bootloader(); /* COUNT/DATA/FINISH only mean that to the bootloader, not to stock's CPS */
     if (!boot && cmd == 0x55) { s_upd_total = s_upd_done = 0; upd(UPD_ENTERING); }
     else if (boot && cmd == 0x04 && r[1] >= 7) { s_upd_total = r[5] << 8 | r[6]; s_upd_done = 0; upd(UPD_SENDING); }
     else if (boot && cmd == 0x03) { s_upd_done = arg + 1; if (s_upd_phase != UPD_SENDING) upd(UPD_SENDING); }
@@ -802,7 +812,7 @@ static bool open_dev(uint8_t addr) {
              info.speed == USB_SPEED_HIGH ? "high" : info.speed == USB_SPEED_FULL ? "full" : "low");
     if (dd->idVendor != VID || dd->idProduct != PID) {
         char s[96];
-        snprintf(s, sizeof s, "not the RM-08: %04X:%04X \"%s\"", dd->idVendor, dd->idProduct, prod);
+        snprintf(s, sizeof s, "not the RM-08: %04X:%04X (%s)", dd->idVendor, dd->idProduct, prod);
         set_status(s);
         usb_host_device_close(s_client, s_dev);
         s_dev = NULL;
@@ -1120,6 +1130,7 @@ static char s_fw_version[24];
 static volatile bool s_fw_old; /* HELLO said older than RADIO_MIN_FW (cleared each session) */
 #define SLOT_FREQ 1
 #define SLOT_MODE 2
+#define SLOT_POWER 4 /* u8: 0 low, 1 mid, 2 high (the radio refuses what the band doesn't allow, TX-36) */
 #define SLOT_VFO 32
 #define SLOT_ACTIVE 64
 static bool s_ptt_ok; /* set only around ptt_step()'s sends */
@@ -1153,6 +1164,7 @@ static bool s_theme_refused; /* the radio's build has no line commands (the RT-9
 #define EV_UI 4
 #define EV_STATE 6
 static bool s_lv_ok, s_st_ok;           /* the subscription's answer said yes / a record is held */
+static volatile int64_t s_st_at;        /* when the radio last sent its state record */
 static volatile int64_t s_subscribed;   /* when SUBSCRIBE last went (renewed every 5 s) */
 static void subscribe(bool renew);
 static SemaphoreHandle_t s_live_mx; /* head-core's lines: the session task writes, the UI task draws */
@@ -1197,14 +1209,15 @@ static bool link_check(uint8_t type, const uint8_t *p, size_t n) {
     if (type == LINK_STATE) return n == 0;
     if (type == LINK_CMD) return n == sizeof THEME_GET - 1 && !memcmp(p, THEME_GET, n);
     if (s_spk_type && type == s_spk_type) return n == 0 || (n == 1 && p[0] <= 1);
-    if (type == LINK_SLOT) { /* a read, or the VFO's frequency and mode and the active slot: nothing else */
+    if (type == LINK_SLOT) { /* a read, or the VFO's frequency and mode, the power, the active slot: nothing else */
         if (n < 1 || p[0] > 2) return false;
         if (n == 1) return true;
         uint8_t m = p[1];
-        if (m & ~(SLOT_FREQ | SLOT_MODE | SLOT_VFO | SLOT_ACTIVE)) return false;
-        size_t want = 2 + (m & SLOT_FREQ ? 4 : 0) + (m & SLOT_MODE ? 1 : 0);
-        if (n != want) return false;
-        return !(m & SLOT_MODE) || p[n - 1] <= 2;
+        if (m & ~(SLOT_FREQ | SLOT_MODE | SLOT_POWER | SLOT_VFO | SLOT_ACTIVE)) return false;
+        size_t at = 2 + (m & SLOT_FREQ ? 4 : 0); /* the fields in the mask's order: frequency, mode, power */
+        if ((m & SLOT_MODE) && (n <= at || p[at++] > 2)) return false;
+        if ((m & SLOT_POWER) && (n <= at || p[at++] > 2)) return false;
+        return n == at;
     }
     if (type != LINK_KEY) return false;
     if (n >= 1 && p[0] == KEY_PTT) { /* remote PTT: from ptt_step() only */
@@ -1305,7 +1318,7 @@ static void link_frame(const uint8_t *f, int n) {
             radio_live_lock();
             int ok = hc_state_merge(pl + 1, pn - 1);
             radio_live_unlock();
-            if (ok) { s_st_ok = true; s_lv_new = true; }
+            if (ok) { s_st_ok = true; s_lv_new = true; s_st_at = esp_timer_get_time(); }
             else link_send(LINK_STATE, NULL, 0);
         }
         return;
@@ -1326,7 +1339,7 @@ static void link_frame(const uint8_t *f, int n) {
         radio_live_lock();
         int ok = status == 0 && hc_state_set(pl + 1, pn - 1);
         radio_live_unlock();
-        if (ok) { s_st_ok = true; s_lv_new = true; }
+        if (ok) { s_st_ok = true; s_lv_new = true; s_st_at = esp_timer_get_time(); }
         return;
     }
     if (type == (LINK_CMD | 0x80)) { /* "0 7 1 Theme: Daylight" after the "more" byte */
@@ -1457,9 +1470,22 @@ bool radio_tune(int slot, uint32_t hz, int mode, bool make_active) {
     return queue_frame(LINK_SLOT, p, n);
 }
 
-bool radio_state(hc_state_t *st) {
+/* only a record that is still the radio's word: none while Console holds the radio or the head waits after it (the
+ * session asks for nothing then), nor one 12 s old (the radio stopped answering): the Touch view says it's waiting
+ * instead of showing a transmission that ended long ago (Dec 16: "sticky on TX" after Console's relay) */
+bool radio_set_power(int slot, int power) {
+    if (!radio_connected() || slot < 0 || slot > 2 || power < 0 || power > 2) return false;
+    uint8_t p[3] = {(uint8_t)slot, SLOT_POWER, (uint8_t)power};
     s_state_fast = esp_timer_get_time() + 5000000;
-    if (!radio_connected()) return false;
+    return queue_frame(LINK_SLOT, p, sizeof p);
+}
+
+bool radio_state(hc_state_t *st) {
+    int64_t now = esp_timer_get_time();
+    s_state_fast = now + 5000000;
+    if (!radio_connected() || s_bridge || s_bridge_want) return false;
+    if (s_bridge_last && now - s_bridge_last < BRIDGE_HOLD_US) return false;
+    if (now - s_st_at > 12000000) return false;
     radio_live_lock();
     int ok = hc_state_get(st);
     radio_live_unlock();
@@ -1953,10 +1979,11 @@ static void session_task(void *arg) {
             relay();
             told = false;
         } else if (s_open && strcmp(s_product, "Ferrite") != 0) {
-            /* the stock bootloader ("KD32 Custm HID") or stock firmware: the head never talks to it by itself */
+            /* the stock bootloader or stock firmware (product_is_bootloader()): the head never talks to it by itself */
             if (!told) {
-                char st[96];
-                snprintf(st, sizeof st, "RM-08 as \"%s\": waiting (only Ferrite Console talks to it)", s_product);
+                char st[112];
+                snprintf(st, sizeof st, "RM-08 %s (%s): waiting for Console",
+                         product_is_bootloader() ? "in its bootloader" : "on stock firmware", s_product);
                 set_status(st);
                 told = true;
             }

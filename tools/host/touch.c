@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     /* a state record, as the RM-08 gives (no readback lines there) */
     in.have_state = true;
     in.st = (hc_state_t){.active = 0, .flags = HC_TX | HC_DRY, .battery_mv = 13800, .gps = 1, .sats = 7,
-                         .slots = {{.flags = HC_OPEN, .mode = 1, .hz = 146520000, .dbm = -85, .has_signal = 1},
+                         .slots = {{.flags = HC_OPEN, .mode = 1, .power = 2, .hz = 146520000, .dbm = -85, .has_signal = 1},
                                    {.flags = HC_ON_CHANNEL, .mode = 0, .hz = 443475000, .channel = 12, .zone = 0, .name = "Club rptr"},
                                    {.flags = HC_SCANNING, .mode = 2, .hz = 118950000}}};
     if (argc > 4 && argv[4][0] && strcmp(argv[4], "-")) { in.entry = true; strlcpy(in.typed, argv[4], sizeof in.typed); }

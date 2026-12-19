@@ -69,6 +69,7 @@ int radio_mirror_take(radio_rect_t *out, int max, bool all);
  * optionally make it the active slot. Queued; false if no radio. */
 #include "head_core.h"
 bool radio_tune(int slot, uint32_t hz, int mode, bool make_active);
+bool radio_set_power(int slot, int power); /* a slot's transmit power: 0 low, 1 mid, 2 high (link SLOT) */
 bool radio_state(hc_state_t *st); /* the latest state record (asked for faster for a while after) */
 /* Remote PTT (LINK-20): keyed while refreshed (each call holds it hold_ms more, at most 3 s), dry only unless NVS
  * head/ptt_rf; off at once with on=false. False and why if refused. */

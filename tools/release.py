@@ -28,7 +28,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # loader writes the one for the chip it finds.
 BOARDS = [
     ("jc1060p470", "Guition JC1060P470 V2", [("", "rev0")]),                      # pre-v3 ESP32-P4
-    ("waveshare-7b", "Waveshare ESP32-P4-WIFI6-Touch-LCD-7B", [("-waveshare-7b", "rev300")]),  # v3 silicon
+    ("waveshare-7b", "Waveshare ESP32-P4-WIFI6-Touch-LCD-7B",
+     [("-waveshare-7b-v1", "rev0"),       # pre-v3 silicon, as some Rev1.1 boards carry
+      ("-waveshare-7b", "rev300")]),      # v3 silicon
     ("crowpanel-10", "Elecrow CrowPanel Advanced 10.1in ESP32-P4",
      [("-crowpanel-10", "rev0"),          # hardware V1.x: pre-v3
       ("-crowpanel-10-v2", "rev300")]),   # hardware V2.0: ESP32-P4 v3.2

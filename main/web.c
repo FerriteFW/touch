@@ -1,5 +1,6 @@
 #include "web.h"
 #include "ble.h"
+#include "fwcheck.h"
 #include "access.h"
 #include "net.h"
 
@@ -128,11 +129,13 @@ static esp_err_t h_status(httpd_req_t *r) {
              u.total, u.since_us / 1000000);
     int n = snprintf(b, sizeof b,
                      "{\"version\":\"%s\",\"board\":\"%s\",\"screen\":%s,\"uptime_s\":%lld,\"radio\":\"%s\",\"connected\":%s,\"relay\":%s,"
-                     "\"relay_client\":\"%s\",\"frame\":%u,\"backlight\":%d,\"frames\":%u,%s,%s,%s,%s,%s}\n",
+                     "\"relay_client\":\"%s\",\"frame\":%u,\"backlight\":%d,\"frames\":%u,"
+                     "\"panel_latest\":\"%s\",\"panel_update_out\":%s,%s,%s,%s,%s,%s}\n",
                      esp_app_get_description()->version, BOARD_NAME, BOARD_HAS_DISPLAY ? "true" : "false",
                      esp_timer_get_time() / 1000000, radio_status(),
                      radio_connected() ? "true" : "false", radio_bridge_active() ? "true" : "false",
-                     web_bridge_client(), radio_mirror_frame(), display_backlight_get(), (unsigned)display_frames(), w, up, ml, al, pt);
+                     web_bridge_client(), radio_mirror_frame(), display_backlight_get(), (unsigned)display_frames(),
+                     fwcheck_latest(), fwcheck_newer() ? "true" : "false", w, up, ml, al, pt);
     httpd_resp_set_type(r, "application/json");
     httpd_resp_send(r, b, n);
     return ESP_OK;

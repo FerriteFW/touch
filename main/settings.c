@@ -18,6 +18,7 @@
 #include "qrcode.h"
 #include "access.h"
 #include "cat.h"
+#include "fwcheck.h"
 #include "radio.h"
 #include "sdkconfig.h"
 #include "web.h"
@@ -122,7 +123,16 @@ static void about_values(void) {
     text(AB_VX, y, b, BLUE_HI, 0);
     y += AB_DY;
     clear_text(AB_VX, y, DISP_W - AB_VX - 24);
-    text(AB_VX, y, esp_app_get_description()->version, TEXT, 0);
+    { /* and the latest release, when the panel could read it (fwcheck.c) */
+        const char *mine = esp_app_get_description()->version, *latest = fwcheck_latest();
+        text(AB_VX, y, mine, TEXT, 0);
+        int x = AB_VX + display_text_width(mine, 1);
+        if (fwcheck_newer()) snprintf(b, sizeof b, "%s is out: update from the web page", latest);
+        else if (latest[0] && strcmp(latest, mine)) snprintf(b, sizeof b, "latest release %s", latest);
+        else if (latest[0]) snprintf(b, sizeof b, "the latest");
+        else b[0] = 0;
+        if (b[0]) text(x + 24, y, b, fwcheck_newer() ? WARN : SUB, DISP_W - x - 48);
+    }
     y += AB_DY;
     int64_t up = esp_timer_get_time() / 1000000;
     if (up < 3600) snprintf(b, sizeof b, "%lld min %lld s", up / 60, up % 60);

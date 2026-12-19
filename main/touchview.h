@@ -57,6 +57,7 @@ int tv_kind(bool live_ok, bool have_state);
 void tv_area_at(int x, int y);                  /* the area's top left (default TV_AREA_X, TV_AREA_Y) */
 void tv_draw_area(const tv_in_t *in, int kind); /* TV_HOME and TV_ENTRY: drawn here; the others are the caller's */
 void tv_draw_status(const tv_in_t *in);         /* the header's status (TV_STATUS_*); tv_draw_area does it too */
+int tv_power_at(int x, int y);                  /* the big card's power chip there: its slot; -1 none */
 int tv_card_at(int x, int y);                   /* a slot (0..2) whose card is there, as last drawn; -1 none */
 
 /* the keys: the radio's (code >= 0, its link KEY code) and the panel's speaker (TV_VOL_*) */

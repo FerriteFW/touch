@@ -232,6 +232,9 @@ static void card_from_state(const hc_state_t *st, int i, card_t *c) {
     snprintf(c->freq, sizeof c->freq, "%u.%05u", (unsigned)(sl->hz / 1000000), (unsigned)(sl->hz % 1000000 / 10));
     strlcpy(c->name, sl->name, sizeof c->name);
     strlcpy(c->mode, mode_name(sl), sizeof c->mode);
+    /* the slot's transmit power (LINK-67: 0 low, 1 mid, 2 high), as the radio's card; not on receive-only modes */
+    if (!(sl->flags & HC_BROADCAST) && (sl->mode == 0 || sl->mode == 1) && sl->power < 3)
+        strlcpy(c->power, (const char *[]){"Low", "Mid", "High"}[sl->power], sizeof c->power);
     const char *w = sl->flags & HC_OFF ? "off" : sl->flags & HC_TRANSMITTING ? "tx" : sl->flags & HC_OPEN ? "rx"
                   : sl->flags & HC_SCANNING ? "scanning" : sl->flags & HC_MUTED ? "muted" : "idle";
     strlcpy(c->state, w, sizeof c->state);
@@ -274,12 +277,15 @@ static void meter(int x, int y, int seg, int gap, int h, int lit, uint16_t on, u
 }
 
 /* chips: mode, tone, shift, power, outlined, from x; returns the x after */
+static struct { short x, y, w, h; signed char slot; } s_power_chip = {.slot = -1}; /* the big card's, a button */
+
 static int chips(int x, int y, int h, int xmax, const card_t *c, uint16_t bg) {
     const char *v[] = {c->mode, c->tone, c->shift, c->power};
     for (int i = 0; i < 4; i++) {
         if (!v[i][0]) continue;
         int w = display_text_width_f(FONT_T, v[i]) + 24;
         if (x + w > xmax) break;
+        if (i == 3) s_power_chip = (typeof(s_power_chip)){.x = x, .y = y, .w = w, .h = h, .slot = c->slot};
         box(x, y, w, h, 4, 2, ink(C_LINE), bg);
         text_mid(FONT_T, x + 12, y + h / 2, v[i], ink(C_SUB), bg, 0);
         x += w + 10;
@@ -308,6 +314,14 @@ static void state_tag(int xr, int cy, const card_t *c, uint16_t bg) {
 
 static struct { short x, y, w, h; signed char slot; } s_cards[3];
 static int s_ncards;
+
+int tv_power_at(int x, int y) {
+    int pad = 12; /* a finger's slack round the chip */
+    if (s_power_chip.slot < 0 || x < s_power_chip.x - pad || x >= s_power_chip.x + s_power_chip.w + pad ||
+        y < s_power_chip.y - pad || y >= s_power_chip.y + s_power_chip.h + pad)
+        return -1;
+    return s_power_chip.slot;
+}
 
 int tv_card_at(int x, int y) {
     for (int i = 0; i < s_ncards; i++)
@@ -364,7 +378,8 @@ static void small_card(int x, int y, int w, int h, const card_t *c, bool down) {
     const char *l1 = c->name[0] ? c->name : c->head;
     char l2[40];
     if (c->name[0]) snprintf(l2, sizeof l2, "%s", c->head);
-    else snprintf(l2, sizeof l2, "%s%s%s", c->mode, c->tone[0] ? "  " : "", c->tone);
+    else snprintf(l2, sizeof l2, "%s%s%s%s%s", c->mode, c->tone[0] ? "  " : "", c->tone, c->power[0] ? "  " : "",
+                  c->power);
     text_mid(FONT_T, tx, y + h / 2 - 15, l1, ink(c->name[0] ? C_TEXT : C_SUB), bg, xr - sw - tx);
     text_mid(FONT_T, tx, y + h / 2 + 16, l2, ink(C_DIM), bg, xr - sw - tx);
     frame(x, y, w, h, 10, 2, ink(edge));
@@ -397,9 +412,26 @@ static void status(int x, int xr, int cy, const hc_state_t *st, const char *aler
         if (val(bar, "gps", b, sizeof b) > 0 && strcmp(b, "off"))
             xr = text_right(FONT_TB, xr, cy, "GPS", ink(!strcmp(b, "fix") ? C_GREEN : C_DIM), bg) - 22;
     } else if (st) { /* the state record: the supply and GPS */
-        if (st->battery_mv) {
-            snprintf(b, sizeof b, "%u.%u V", st->battery_mv / 1000, st->battery_mv % 1000 / 100);
-            xr = text_right(FONT_TB, xr, cy, b, ink(st->flags & HC_BATTERY_LOW ? C_RED : C_GREEN), bg) - 22;
+        /* as the radio's own bar (SBAR-9.3): an icon while the supply is fine, the volts only below 11.7 V (amber)
+         * or 10.6 V (red); held while keyed, since the RM-08's sense sags under TX current and the supply doesn't */
+        static uint16_t held_mv;
+        bool keyed = st->flags & HC_TX;
+        for (int i = 0; i < 3; i++) keyed |= (st->slots[i].flags & HC_TRANSMITTING) != 0;
+        if (!keyed || !held_mv) held_mv = st->battery_mv;
+        unsigned mv = held_mv;
+        if (mv && (mv < 11700 || (st->flags & HC_BATTERY_LOW))) {
+            snprintf(b, sizeof b, "%u.%u V", mv / 1000, mv % 1000 / 100);
+            xr = text_right(FONT_TB, xr, cy, b, ink(mv < 10600 ? C_RED : C_AMBER), bg) - 22;
+        } else if (mv) { /* a battery outline, full: 26 x 13, with its nub */
+            uint16_t c = ink(C_GREEN);
+            int w = 26, h = 13, x1 = xr - 4 - w, y1 = cy - h / 2;
+            display_fill(x1, y1, w, 2, c);
+            display_fill(x1, y1 + h - 2, w, 2, c);
+            display_fill(x1, y1, 2, h, c);
+            display_fill(x1 + w - 2, y1, 2, h, c);
+            display_fill(x1 + 4, y1 + 4, w - 8, h - 8, c);
+            display_fill(x1 + w, y1 + 4, 3, h - 8, c);
+            xr = x1 - 22;
         }
         if (st->gps) {
             if (st->sats) snprintf(b, sizeof b, "GPS %u", st->sats);
@@ -526,6 +558,7 @@ static void home(const tv_in_t *in) {
     int gap = 8, small_h = 72;
     int big_h = bottom - top - (n - 1) * (small_h + gap);
     s_ncards = 0;
+    s_power_chip.slot = -1;
     int y = top;
     /* in the radio's order, A B C, the active one large (as the radio's home: the slots don't move) */
     for (int i = 0; i < n; i++) {
@@ -620,6 +653,7 @@ void tv_draw_area(const tv_in_t *in, int kind) {
     else { strip(AY, in->have_state ? &in->st : NULL); s_top = AY + STRIP_H + 4; }
     if (in->entry) {
         s_ncards = 0;
+        s_power_chip.slot = -1;
         entry(in);
     } else home(in);
     hint_bar(AY + TV_AREA_H - HINT_H + 2, in);

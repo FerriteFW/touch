@@ -255,10 +255,16 @@ static void fill_relay(bool all) {
         u.done != s_relay_shown_done) {
         unsigned d = u.phase == UPD_SENDING ? u.done : u.total;
         int fw = (int)((uint64_t)BAR_W * d / u.total);
+        /* five times a second for the whole update: drawn in the back buffer and copied over in one go, so the count
+         * doesn't blink (cleared, then written, straight on the screen being shown) */
+        int ah = BAR_H + 16 + FONT_H;
+        display_offscreen_begin();
+        display_fill(0, BAR_Y, DISP_W, ah, BG);
         display_fill(BAR_X, BAR_Y, fw, BAR_H, u.phase == UPD_DONE ? GOOD : BLUE);
         display_fill(BAR_X + fw, BAR_Y, BAR_W - fw, BAR_H, TRACK);
         snprintf(b, sizeof b, "%u of %u packets  (%u%%)", d, u.total, d * 100 / u.total);
         center(BAR_Y + BAR_H + 16, b, SUB, 1);
+        display_offscreen_end(0, BAR_Y, DISP_W, ah);
         s_relay_shown_done = u.done;
     }
     if (all || !(u.phase == UPD_SENDING || u.phase == UPD_FINISHING)) {

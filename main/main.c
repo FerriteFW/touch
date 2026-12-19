@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ble.h"
+#include "fwcheck.h"
 
 #include "esp_event.h"
 #include "esp_hosted.h"
@@ -68,6 +69,24 @@ static void verify_timeout(void *arg) {
     esp_ota_mark_app_invalid_rollback_and_reboot();
 }
 
+/* the radio's USB product in the _rm08head TXT ("Ferrite", "Custm HID" stock, "KD32 Custm HID" bootloader, "none"),
+ * and whether the access code is asked, kept current */
+static void mdns_radio_txt(void *arg) {
+    static char last[48] = "none";
+    static int last_tok = -1;
+    const char *p = radio_product();
+    if (!p || !p[0]) p = "none";
+    int tok = access_required();
+    if (strcmp(p, last)) {
+        strlcpy(last, p, sizeof last);
+        mdns_service_txt_item_set("_rm08head", "_tcp", "radio", last);
+    }
+    if (tok != last_tok) {
+        last_tok = tok;
+        mdns_service_txt_item_set("_rm08head", "_tcp", "token", tok ? "1" : "0");
+    }
+}
+
 static void on_network(void) {
     static bool done;
     if (done) return; /* Wi-Fi or Ethernet, whichever comes first */
@@ -83,10 +102,18 @@ static void on_network(void) {
     web_start();
     cat_start();
     ble_start(); /* the ble-test build only (ble.c) */
+    fwcheck_start();
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(CONFIG_RM08HEAD_HOSTNAME);
         mdns_instance_name_set("RM-08 remote head");
         mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+        /* Console's "Ferrite Touch" finds the relay by this, not by the instance name */
+        mdns_txt_item_t txt[] = {{"v", "1"}, {"bridge", "/bridge"}, {"token", access_required() ? "1" : "0"},
+                                 {"radio", "none"}};
+        mdns_service_add(NULL, "_rm08head", "_tcp", 80, txt, sizeof txt / sizeof txt[0]);
+        const esp_timer_create_args_t ta = {.callback = mdns_radio_txt, .name = "mdns_txt"};
+        static esp_timer_handle_t t;
+        if (!t && esp_timer_create(&ta, &t) == ESP_OK) esp_timer_start_periodic(t, 5000000);
     }
     if (pending_verify()) {
         esp_timer_stop(s_verify_timer);

@@ -4,7 +4,7 @@
  * OK enters, in by itself once whole, 18-630 and 756-1300 MHz), tuned to the active slot's VFO through the link.
  * V/M, A/B, BAND, #, UP / DOWN and EXIT (outside entry; in entry it is Back: a tap deletes a digit, then leaves,
  * held it clears) are the radio's keys; holding one is its long press. A
- * slot's card makes it active; holding the active one is "Hold A/B". Plus the panel's speaker, the theme (the radio's
+ * slot's card makes it active; holding the active one is "Hold A/B"; its power chip steps Low, Mid, High. Plus the panel's speaker, the theme (the radio's
  * own, 0 7 1, read over the link; or night red, or daylight, the panel's choice), dimming.
  * Called from the UI task; draws with the display locked. */
 #include "drive.h"
@@ -53,7 +53,7 @@ static int64_t s_awake_at;
 #define BACK_W 60
 #define BACK_H 60
 
-enum { DOWN_NONE = -1, DOWN_BACK = 100, DOWN_NIGHT = 101, DOWN_CARD = 102 };
+enum { DOWN_NONE = -1, DOWN_BACK = 100, DOWN_NIGHT = 101, DOWN_CARD = 102, DOWN_POWER = 103 };
 static int s_down = DOWN_NONE; /* a key index, or DOWN_* */
 static int s_card = -1;        /* the slot whose card is held */
 static bool s_long_sent;       /* the held key's long press went */
@@ -421,6 +421,11 @@ int drive_touch(bool t, int x, int y, bool fresh, int64_t now) {
             }
             return 0;
         }
+        if (s_kind == TV_HOME && !s_entry && tv_power_at(x, y) >= 0) { /* the active card's power chip */
+            s_down = DOWN_POWER;
+            s_card = tv_power_at(x, y);
+            return 0;
+        }
         if (s_kind == TV_HOME && !s_entry) {
             int sl = tv_card_at(x, y);
             if (sl >= 0) {
@@ -457,6 +462,10 @@ int drive_touch(bool t, int x, int y, bool fresh, int64_t now) {
         if (d == DOWN_NIGHT) {
             drive_set_theme_mode((s_mode + 1) % 3); /* the radio's, night red, daylight */
             return DRIVE_THEME;
+        }
+        if (d == DOWN_POWER) { /* Low, Mid, High, round again: the radio says what it took in its next state */
+            if (s_have_state) radio_set_power(s_card, (s_state.slots[s_card].power + 1) % 3);
+            return 0;
         }
         if (d == DOWN_CARD) {
             if (!s_long_sent && !(s_have_state && s_state.active == s_card))

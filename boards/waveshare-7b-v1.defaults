@@ -1,0 +1,4 @@
+# Waveshare ESP32-P4-WIFI6-Touch-LCD-7B with pre-v3 ESP32-P4 silicon (v1.x, as some Rev1.1 boards carry):
+# ./head build waveshare-7b-v1. The same board as waveshare-7b; only the chip revision differs (as the Guition's).
+CONFIG_RM08HEAD_BOARD_WAVESHARE_7B=y
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y

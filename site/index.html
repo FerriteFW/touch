@@ -71,6 +71,15 @@
                     border: 0; border-radius: 6px; padding: 14px 26px; cursor: pointer; }
   .install button:disabled { opacity: .4; cursor: default; }
   .warn { color: var(--amber); }
+  .diag .row { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 14px; }
+  .diag button { font: 600 15px var(--mono); color: var(--text); background: var(--bg); border: 1px solid var(--line);
+                 border-radius: 6px; padding: 10px 16px; cursor: pointer; }
+  .diag button.main { color: var(--blue-fg); background: var(--blue); border-color: var(--blue); }
+  .diag button:disabled { opacity: .4; cursor: default; }
+  .diag dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font: 500 14px var(--mono); margin: 0 0 14px; }
+  .diag dt { color: var(--dim); } .diag dd { margin: 0; color: var(--text); }
+  .diag pre { font: 400 12px/1.45 var(--mono); color: var(--sub); background: var(--bg); border: 1px solid var(--line);
+              border-radius: 6px; padding: 12px; height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 0; }
   .note { font-size: 14px; color: var(--dim); margin-bottom: 0; }
   .boards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 0 0 8px; }
   .board { display: block; position: relative; background: var(--surface); border: 2px solid var(--line);
@@ -103,7 +112,7 @@
 <body>
 <nav><div class="wrap">
   <a class="brand" href="#">FERRITE <span>TOUCH</span></a>
-  <div class="links"><a href="#features">Features</a><a href="#screens">Screens</a><a href="#install">Install</a><a href="#updates">Updates</a></div>
+  <div class="links"><a href="#features">Features</a><a href="#screens">Screens</a><a href="#install">Install</a><a href="#updates">Updates</a><a href="#diag">Diagnose</a></div>
 </div></nav>
 
 <main>
@@ -192,8 +201,9 @@
         <span class="chip">ESP32-P4 before v3</span></label>
       <label class="board"><input type="radio" name="board" value="waveshare-7b">
         <h3>Waveshare ESP32-P4-WIFI6-Touch-LCD-7B</h3>
-        <p>7", 1024×600, ESP32-P4 with an ESP32-C6. No Ethernet. <span class="soon">NEW: NOT YET TESTED</span></p>
-        <span class="chip">ESP32-P4 v3</span></label>
+        <p>7", 1024×600, ESP32-P4 with an ESP32-C6. No Ethernet. Older or newer ESP32-P4: the installer picks the
+          right build for the chip it finds. <span class="soon">NEW: NOT YET TESTED</span></p>
+        <span class="chip">ESP32-P4 before v3 or v3</span></label>
       <label class="board"><input type="radio" name="board" value="crowpanel-10">
         <h3>Elecrow CrowPanel Advanced 10.1" ESP32-P4</h3>
         <p>10.1", 1024×600, ESP32-P4 with an ESP32-C6. No Ethernet. Hardware V1.x and V2.0: the installer picks the
@@ -262,6 +272,27 @@
     <p>Report problems to whoever sent you this link, with the panel's About page and, if you can, its log
       (<code>http://&lt;panel&gt;/log</code>).</p>
   </div></section>
+
+  <section id="diag"><div class="wrap narrow">
+    <h2>Diagnose a panel</h2>
+    <p class="kicker">Blank screen, or the installer won't take it? Read what the panel says over USB and download it
+      as a file to send with your report. This doesn't change anything on the panel.</p>
+    <div class="card diag">
+      <div class="row">
+        <button class="main" id="dChip">1. Read the chip</button>
+        <button id="dLog">2. Capture the log</button>
+        <button id="dReset" disabled>Restart the panel</button>
+        <button id="dStop" disabled>Stop</button>
+        <button id="dSave" disabled>Download the report</button>
+      </div>
+      <dl id="dInfo"><dt>Chip</dt><dd>not read yet</dd></dl>
+      <pre id="dOut" aria-live="polite"></pre>
+      <p class="note">Use the same USB port and cable as the installer, in Chrome or Edge. <strong>Read the
+        chip</strong> briefly puts the panel in its download mode, shows the chip and its revision, then restarts it
+        and starts the log. <strong>Capture the log</strong> listens without that; <strong>Restart the panel</strong>
+        then catches it starting up. The report holds the chip details, the panel you picked above and the log.</p>
+    </div>
+  </div></section>
 </main>
 
 <footer><div class="wrap">
@@ -296,8 +327,83 @@
   }
   for (const r of document.querySelectorAll('input[name="board"]')) r.onchange = () => pick(r.value);
   pick(document.querySelector('input[name="board"]:checked').value);
+  diag();
   import("https://unpkg.com/tasmota-esp-web-tools@12.3.3/dist/web/install-button.js?module")
     .catch(e => { st.textContent = `The installer didn't load: ${e.message}`; st.className = "warn"; });
+
+  /* Diagnose: the chip by esptool-js (the ROM's download mode), then the panel's console as text */
+  function diag() {
+    const out = $("dOut"), info = $("dInfo"), b = (id) => $(id);
+    const facts = { "Page": location.href.split("#")[0], "Browser": navigator.userAgent };
+    let port = null, reading = false, reader = null, log = "";
+    const put = (t) => { log += t; out.textContent = log.length > 200000 ? log.slice(-200000) : log; out.scrollTop = out.scrollHeight; };
+    const note = (t) => put(`\n[${new Date().toISOString()}] ${t}\n`);
+    const show = () => { info.innerHTML = ""; for (const [k, v] of Object.entries(facts)) {
+      if (k === "Page" || k === "Browser") continue;
+      const dt = document.createElement("dt"), dd = document.createElement("dd");
+      dt.textContent = k; dd.textContent = v; info.append(dt, dd); } };
+    const busy = (on) => { b("dChip").disabled = on; b("dLog").disabled = on; b("dReset").disabled = !on; b("dStop").disabled = !on; };
+    if (!("serial" in navigator)) { b("dChip").disabled = b("dLog").disabled = true;
+      out.textContent = "This browser has no Web Serial: use Chrome or Edge on a desktop."; return; }
+    async function getPort() { if (!port) port = await navigator.serial.requestPort(); return port; }
+    async function listen() {
+      const p = await getPort();
+      if (!p.readable) await p.open({ baudRate: 115200 });
+      const i = p.getInfo(); facts["USB"] = `${(i.usbVendorId ?? 0).toString(16).padStart(4, "0")}:${(i.usbProductId ?? 0).toString(16).padStart(4, "0")}`;
+      show(); busy(true); reading = true; b("dSave").disabled = false;
+      note("listening at 115200");
+      const dec = new TextDecoder();
+      while (reading && p.readable) {
+        reader = p.readable.getReader();
+        try { for (;;) { const { value, done } = await reader.read(); if (done) break; put(dec.decode(value, { stream: true })); } }
+        catch (e) { note(`the port went away (${e.message}): the panel may be restarting`); }
+        finally { reader.releaseLock(); reader = null; }
+        if (reading && !p.readable) { /* USB-Serial-JTAG: the panel's restart takes the port away for a moment */
+          for (let k = 0; k < 40 && reading; k++) { await new Promise(r => setTimeout(r, 250));
+            try { await p.open({ baudRate: 115200 }); note("port back"); break; } catch {} }
+        }
+      }
+      busy(false);
+    }
+    b("dLog").onclick = () => listen().catch(e => { note(`couldn't open the port: ${e.message}`); busy(false); });
+    b("dStop").onclick = async () => { reading = false; try { await reader?.cancel(); } catch {} try { await port?.close(); } catch {} note("stopped"); busy(false); };
+    b("dReset").onclick = async () => { /* EN low through RTS, IO0 left high (DTR off): a normal start */
+      try { note("restarting the panel"); await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+        await new Promise(r => setTimeout(r, 120)); await port.setSignals({ dataTerminalReady: false, requestToSend: false }); }
+      catch (e) { note(`restart: ${e.message}`); } };
+    b("dChip").onclick = async () => {
+      b("dChip").disabled = b("dLog").disabled = true;
+      try {
+        const p = await getPort(); if (p.readable) await p.close();
+        const { ESPLoader, Transport } = await import("https://unpkg.com/esptool-js@0.7.1/bundle.js");
+        const term = { clean() {}, writeLine: (t) => put(t + "\n"), write: (t) => put(t) };
+        const tr = new Transport(p, false);
+        const ld = new ESPLoader({ transport: tr, baudrate: 115200, terminal: term });
+        note("reading the chip (download mode)");
+        facts["Chip"] = await ld.main();
+        try { facts["Revision"] = "v" + ((r) => `${Math.floor(r / 100)}.${r % 100}`)(await ld.chip.getChipRevision(ld)); } catch {}
+        try { facts["Features"] = (await ld.chip.getChipFeatures(ld)).join(", "); } catch {}
+        try { facts["MAC"] = await ld.chip.readMac(ld); } catch {}
+        try { const id = await ld.readFlashId(); facts["Flash ID"] = "0x" + (id >>> 0).toString(16); } catch {}
+        const picked = document.querySelector('input[name="board"]:checked')?.value;
+        facts["Panel picked"] = NAMES[picked] || picked || "";
+        const rev = parseInt((facts["Revision"] || "v0").slice(1)) * 100 + parseInt((facts["Revision"] || "v0.0").split(".")[1] || 0);
+        if (picked === "jc1060p470" && rev >= 300) facts["Note"] = "Guition build is for ESP32-P4 before v3; this chip is v3";
+        show();
+        await ld.after("hard_reset");
+        await tr.disconnect();
+        note("chip read; the panel restarts now");
+      } catch (e) { note(`couldn't read the chip: ${e.message}`); b("dChip").disabled = b("dLog").disabled = false; return; }
+      listen().catch(e => { note(`couldn't open the port: ${e.message}`); busy(false); });
+    };
+    b("dSave").onclick = () => {
+      const head = Object.entries({ "Ferrite Touch diagnostics": new Date().toISOString(), ...facts }).map(([k, v]) => `${k}: ${v}`).join("\n");
+      const blob = new Blob([head + "\n\n---- log ----\n" + log], { type: "text/plain" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+      a.download = `ferrite-touch-diag-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    };
+  }
 </script>
 </body>
 </html>
