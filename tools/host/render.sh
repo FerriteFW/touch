@@ -4,6 +4,7 @@
 set -e
 main=tools/host/host.c
 if [ "$1" = --touch ]; then main="tools/host/touch.c main/touchview.c"; shift; fi
+if [ "$1" = --pages ]; then main="tools/host/pages.c main/touchview.c"; shift; fi
 cd "$(dirname "$0")/../.."
 out=${TMPDIR:-/tmp}/rm08head-host; mkdir -p "$out"
 (cd rust/head-core && PATH=$HOME/.cargo/bin:$PATH cargo build --release --quiet --target x86_64-unknown-linux-gnu)

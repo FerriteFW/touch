@@ -95,7 +95,12 @@ static void tabs(void) {
 }
 
 /* ---- About ---- */
-static const char *ABOUT[] = {"Wi-Fi", "Ethernet", "Web page", "Panel firmware", "Running for", "Radio", "Console relay",
+/* boards without Ethernet (BOARD_HAS_ETH 0: the Waveshare 7B, the CrowPanel) show no Ethernet row or buttons */
+static const char *ABOUT[] = {"Wi-Fi",
+#if BOARD_HAS_ETH
+                              "Ethernet",
+#endif
+                              "Web page", "Panel firmware", "Running for", "Radio", "Console relay",
                               "Wi-Fi chip", "Hostname"};
 #define AB_Y0 178
 #define AB_DY 44
@@ -113,11 +118,13 @@ static void about_values(void) {
     y += AB_DY;
     char eip[20];
     net_ip_str(NET_ETH, eip, sizeof eip);
+#if BOARD_HAS_ETH
     clear_text(AB_VX, y, DISP_W - AB_VX - 24);
     if (eth_link_up()) snprintf(b, sizeof b, "%s   %d Mbps", eip[0] ? eip : "no address yet", eth_speed_mbps());
     else snprintf(b, sizeof b, "no cable");
     text(AB_VX, y, b, eth_link_up() ? TEXT : SUB, 0);
     y += AB_DY;
+#endif
     clear_text(AB_VX, y, DISP_W - AB_VX - 24);
     snprintf(b, sizeof b, "http://%s/", eip[0] ? eip : rssi ? ip : CONFIG_RM08HEAD_HOSTNAME ".local");
     text(AB_VX, y, b, BLUE_HI, 0);
@@ -288,7 +295,9 @@ static void connect_values(bool all) {
     strlcpy(s_qr_url, url, sizeof s_qr_url);
     display_fill(0, CONTENT_Y, DISP_W, DISP_H - CONTENT_Y, BG);
     if (!url[0]) {
-        text(40, CONTENT_Y + 40, "No network yet: join Wi-Fi in Settings, or plug in Ethernet.", WARN, 0);
+        text(40, CONTENT_Y + 40,
+             BOARD_HAS_ETH ? "No network yet: join Wi-Fi in Settings, or plug in Ethernet." : "No network yet: join Wi-Fi in Settings.",
+             WARN, 0);
         return;
     }
     s_qr_x = 40;
@@ -353,6 +362,7 @@ static void settings_values(void) {
     clear_text(ST_TX, R_WADDR + 8, 470);
     snprintf(b, sizeof b, "%s   %s", c.static_ip ? "Static" : "DHCP", rssi ? ip : "-");
     text(ST_TX, R_WADDR + 8, b, TEXT, 470);
+#if BOARD_HAS_ETH
     char eip[20];
     net_ip_str(NET_ETH, eip, sizeof eip);
     clear_text(ST_TX, R_ELINK + 8, 700);
@@ -363,6 +373,7 @@ static void settings_values(void) {
     clear_text(ST_TX, R_EADDR + 8, 470);
     snprintf(b, sizeof b, "%s   %s", c.static_ip ? "Static" : "DHCP", eip[0] ? eip : "-");
     text(ST_TX, R_EADDR + 8, b, TEXT, 470);
+#endif
     clear_text(500, R_BL + 8, 120);
     snprintf(b, sizeof b, "%d%%", display_backlight_get());
     text(500, R_BL + 8, b, TEXT, 0);
@@ -382,10 +393,14 @@ static void settings_tab(void) {
     btn(B_W_DHCP, 520, R_WADDR, 120, BH, "DHCP", !w.static_ip);
     btn(B_W_STATIC, 650, R_WADDR, 120, BH, "Static", w.static_ip);
     btn(B_W_EDIT, 780, R_WADDR, 220, BH, "Set address", false);
+#if BOARD_HAS_ETH
     text(ST_TX, 326, "ETHERNET", DIM, 0);
     btn(B_E_DHCP, 520, R_EADDR, 120, BH, "DHCP", !e.static_ip);
     btn(B_E_STATIC, 650, R_EADDR, 120, BH, "Static", e.static_ip);
     btn(B_E_EDIT, 780, R_EADDR, 220, BH, "Set address", false);
+#else
+    (void)e;
+#endif
     text(ST_TX, R_BL + 8, "Brightness", DIM, 0);
     btn(B_BL_DOWN, 250, R_BL, 100, BH, "-", false);
     btn(B_BL_UP, 370, R_BL, 100, BH, "+", false);

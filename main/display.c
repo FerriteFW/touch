@@ -148,7 +148,7 @@ void display_start(void) {
 #endif
 
     esp_lcd_dsi_bus_handle_t bus;
-    esp_lcd_dsi_bus_config_t bc = {.bus_id = 0, .num_data_lanes = BOARD_LCD_LANES, .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT,
+    esp_lcd_dsi_bus_config_t bc = {.bus_id = 0, .num_data_lanes = BOARD_LCD_LANES, .phy_clk_src = 0 /* IDF's default for the chip: PLL_F20M before v3, XTAL from v3 (the legacy macro aborts on v3) */,
                                    .lane_bit_rate_mbps = BOARD_LCD_LANE_MBPS};
     ESP_ERROR_CHECK(esp_lcd_new_dsi_bus(&bc, &bus));
     esp_lcd_panel_io_handle_t io;

@@ -8,7 +8,7 @@
 #   ./head release VERSION       clean release build (no secrets) + the setup image, every board -> dist/VERSION/
 set -euo pipefail
 cd "$(dirname "$0")"
-IDF_IMAGE=${IDF_IMAGE:-espressif/idf:v5.5.2}
+IDF_IMAGE=${IDF_IMAGE:-espressif/idf:v5.5.2}; IDF_BASE=$IDF_IMAGE
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/rm08head
 # Default: the P4's own USB-Serial/JTAG port, found by name (never just "the first ttyACM": other devices may be
 # plugged in). $RM08HEAD_PORT or an argument picks one; with two Espressif boards plugged in, say which.
@@ -25,7 +25,7 @@ idf_in() { # run in the IDF container, in a folder of the project
     local dir=$1; shift
     mkdir -p "$CACHE"
     docker run --rm $([ -t 1 ] && echo -t) -v "$PWD":/project -w "/project/$dir" -v "$CACHE":/cache \
-        -e HOME=/cache -e IDF_COMPONENT_CACHE_PATH=/cache/components -u "$(id -u):$(id -g)" \
+        -e HOME=/cache -e IDF_COMPONENT_CACHE_PATH=/cache/components${IDF_IMAGE##*:v} -u "$(id -u):$(id -g)" \
         "$IDF_IMAGE" "$@"
 }
 cmd=${1:-build}; shift || true
@@ -49,6 +49,9 @@ case "$cmd" in
         # every board with a screen (tools/release.py's BOARDS): "" is the Guition, the default
         for board in "" waveshare-7b waveshare-7b-v1 crowpanel-10 crowpanel-10-v2; do
             d=build-release${board:+-$board}; bd=${board:+-D BOARD=$board}
+            # the Waveshare 7B's P4 v3.2 (eco7) needs ESP-IDF v5.5.5's bootloader (v5.5.2's dies at entry); the
+            # others stay on the v5.5.2 they were tested with
+            case $board in waveshare-7b*) IDF_IMAGE=espressif/idf:v5.5.5 ;; *) IDF_IMAGE=${IDF_BASE:-espressif/idf:v5.5.2} ;; esac
             rm -rf "$d" "setup/$d"
             idf_in . idf.py -B "$d" -D SDKCONFIG="$d/sdkconfig" -D RELEASE_VERSION="$v" $bd build || exit 1
             idf_in setup idf.py -B "$d" -D SDKCONFIG="$d/sdkconfig" -D RELEASE_VERSION="$v" $bd \

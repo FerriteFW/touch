@@ -2,6 +2,8 @@
 #include "radio.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 
 #include "audio.h"
@@ -49,8 +51,13 @@ static volatile bool s_talking;
 static volatile bool s_streaming; /* the sound card interface is claimed and its alt setting asked for */
 static uint8_t s_ep_audio;
 static uint16_t s_audio_mps;
-#define AUDIO_XFERS 3
-#define AUDIO_PKTS 8
+/* Each packet's slot in a transfer's buffer. ESP-IDF lays a transfer's packets end to end, num_bytes apart, and the
+ * P4's USB DMA needs each one to start on a 4-byte boundary: with the radio's 34-byte packets every second one
+ * didn't (Dec 27: ~420 samples/s lost, as 0x8000 left at the start and end of packets). num_bytes must be a
+ * multiple of the max packet size, so a 34-byte endpoint gets 68-byte slots. */
+static uint16_t s_audio_slot;
+#define AUDIO_XFERS 16 /* Dec 27: one packet a transfer, so each starts its own (aligned) buffer at the endpoint's size */
+#define AUDIO_PKTS 1
 static usb_transfer_t *s_audio[AUDIO_XFERS];
 static volatile unsigned s_audio_ok, s_audio_bad, s_audio_xfers, s_audio_empty, s_audio_submit_err;
 static volatile int s_audio_last_err;
@@ -518,7 +525,7 @@ static bool audio_repeat(const uint8_t *d, int n) {
 
 static void audio_mark(usb_transfer_t *t) {
     uint16_t *w = (uint16_t *)t->data_buffer;
-    for (int i = 0; i < s_audio_mps * AUDIO_PKTS / 2; i++) w[i] = AUDIO_MARK;
+    for (int i = 0; i < s_audio_slot * AUDIO_PKTS / 2; i++) w[i] = AUDIO_MARK;
 }
 
 static void audio_cb(usb_transfer_t *t) {
@@ -527,7 +534,7 @@ static void audio_cb(usb_transfer_t *t) {
         for (int i = 0; i < t->num_isoc_packets; i++) {
             usb_isoc_packet_desc_t *p = &t->isoc_packet_desc[i];
             if (p->status == USB_TRANSFER_STATUS_COMPLETED && p->actual_num_bytes) {
-                const uint8_t *d = t->data_buffer + i * s_audio_mps;
+                const uint8_t *d = t->data_buffer + i * s_audio_slot;
                 /* the host's received length (Dec 9: right, now that the radio sends 15-17 samples a packet) */
                 int n = p->actual_num_bytes & ~1;
                 s_audio_hist[p->actual_num_bytes > 34 ? 35 : p->actual_num_bytes]++;
@@ -579,14 +586,19 @@ static void audio_set_if_done(usb_transfer_t *c) {
         ESP_LOGW(TAG, "SET_INTERFACE %d alt %d failed (status %d)", s_as_if, s_as_alt, c->status);
         return;
     }
+    s_audio_slot = s_audio_mps; /* Dec 27: 2x MPS slots lost every 17-sample packet; one packet a transfer instead */
     for (int i = 0; i < AUDIO_XFERS; i++) {
-        if (!s_audio[i]) usb_host_transfer_alloc(s_audio_mps * AUDIO_PKTS, AUDIO_PKTS, &s_audio[i]);
+        if (s_audio[i] && s_audio[i]->data_buffer_size < (size_t)s_audio_slot * AUDIO_PKTS) {
+            usb_host_transfer_free(s_audio[i]);
+            s_audio[i] = NULL;
+        }
+        if (!s_audio[i]) usb_host_transfer_alloc(s_audio_slot * AUDIO_PKTS, AUDIO_PKTS, &s_audio[i]);
         usb_transfer_t *t = s_audio[i];
         t->device_handle = s_dev;
         t->bEndpointAddress = s_ep_audio;
         t->callback = audio_cb;
-        t->num_bytes = s_audio_mps * AUDIO_PKTS;
-        for (int k = 0; k < AUDIO_PKTS; k++) t->isoc_packet_desc[k].num_bytes = s_audio_mps;
+        t->num_bytes = s_audio_slot * AUDIO_PKTS;
+        for (int k = 0; k < AUDIO_PKTS; k++) t->isoc_packet_desc[k].num_bytes = s_audio_slot;
         audio_mark(t);
         esp_err_t e = usb_host_transfer_submit(t);
         if (e != ESP_OK) ESP_LOGE(TAG, "audio transfer %d: submit failed: %s", i, esp_err_to_name(e));
@@ -1155,6 +1167,16 @@ static const uint8_t ALLOWED_KEYS[] = {27, 28, 29, 30, 31, 0, 1, 2, 3, 4, 5, 6, 
 /* CMD (LINK-34): a terminal line run by the radio. Only the read of the radio's theme (0 7 1), so Touch can draw in
  * it: `get` only reads (the radio's cmd::writes). */
 #define LINK_CMD 0x31
+#define LINK_MORE 0x32
+/* SCOPE (LINK-84, Ferrite after 0.9.18; ferrite#818): the radio's band scope opened, changed or closed from here and
+ * its sweeps pushed to this session as EVENT kind 10. An older radio answers UnknownType. */
+#define LINK_SCOPE 0x3C
+#define SCOPE_STOP 0
+#define SCOPE_START 1
+#define EV_SCOPE 10
+#define ST_UNKNOWN_TYPE 2
+#define SCOPE_HEAD 13
+static void scope_forget(void);
 static const char THEME_GET[] = "get 0 7 1";
 static volatile int s_radio_theme = -1; /* 0 dark, 1 daylight, 2 night red, 3 cyberpunk; -1 not known yet */
 static bool s_theme_refused; /* the radio's build has no line commands (the RT-950 Pro over Bluetooth): not asked again */
@@ -1177,6 +1199,7 @@ static int64_t s_link_sent;
 static uint8_t s_rxbuf[300];
 static int s_rxn;
 #define CMD_MAX 14
+#define CMD_LINE_MAX 96
 static QueueHandle_t s_keys; /* {type, len, payload[CMD_MAX]}: link frames asked for by the UI, web or CAT */
 
 static uint16_t crc_ccitt(const uint8_t *p, size_t n) {
@@ -1202,12 +1225,104 @@ static size_t cobs(const uint8_t *in, size_t n, uint8_t *out) {
     return o;
 }
 
+/* The line commands the panel's pages send (Dec 22, 2026: the user approved slot, set, xb and dump from the head).
+ * Whole words only, each checked: a slot's VFO settings (`slot A [vfo] [FREQ] [MODE] [POWER] [tone|rxtone|txtone T]
+ * [offset N] [split F] [active]`), `xb`, `xb start`, `xb stop`, `dump`, `get PATH`, and `set PATH VALUE` on a
+ * numeric path outside the ones that transmit by themselves or guard the radio: VOX (0 8 2), APRS mode, beacon and
+ * digipeat (0 5 3, 0 5 6, 0 5 7), TX advanced (0 8 8: Extend TX, Dry TX) and the whole of 0 9 (keys and lock,
+ * connections, PIN, region...). Never memory, PIN, txtest, reboot, bootloader, load, sat, ch, zone, preset. The radio
+ * still refuses what it refuses (changes only on the radio, greyed, open on its menu). */
+static bool cmd_word_in(const char *w, size_t n, const char *const *set) {
+    for (; *set; set++)
+        if (strlen(*set) == n && !strncasecmp(w, *set, n)) return true;
+    return false;
+}
+static bool cmd_number(const char *w, size_t n, bool sign) {
+    size_t i = 0, digits = 0, dots = 0;
+    if (sign && n && (w[0] == '+' || w[0] == '-')) i++;
+    for (; i < n; i++) {
+        if (w[i] >= '0' && w[i] <= '9') digits++;
+        else if (w[i] == '.' && !dots) dots++;
+        else return false;
+    }
+    return digits > 0 && digits <= 9;
+}
+static bool cmd_tone(const char *w, size_t n) {
+    if ((n == 3 && !strncasecmp(w, "off", 3))) return true;
+    if (n == 5 && (w[0] == 'D' || w[0] == 'd') && (w[4] == 'N' || w[4] == 'n' || w[4] == 'I' || w[4] == 'i')) {
+        for (int i = 1; i < 4; i++) if (w[i] < '0' || w[i] > '7') return false;
+        return true;
+    }
+    return n <= 5 && cmd_number(w, n, false);
+}
+static bool cmd_allowed(const char *line, size_t n) {
+    if (n == 0 || n > CMD_LINE_MAX) return false;
+    for (size_t i = 0; i < n; i++) if (line[i] < ' ' || line[i] > '~') return false;
+    const char *w[16];
+    size_t wl[16], k = 0;
+    for (size_t i = 0; i < n;) {
+        while (i < n && line[i] == ' ') i++;
+        if (i >= n) break;
+        if (k == 16) return false;
+        w[k] = line + i;
+        while (i < n && line[i] != ' ') i++;
+        wl[k] = line + i - w[k];
+        k++;
+    }
+    if (!k) return false;
+#define IS(j, s) (wl[j] == sizeof s - 1 && !strncasecmp(w[j], s, sizeof s - 1))
+    if (IS(0, "dump")) return k == 1;
+    if (IS(0, "xb")) return k == 1 || (k == 2 && (IS(1, "start") || IS(1, "stop")));
+    if (IS(0, "get") || IS(0, "set") || IS(0, "choices")) {
+        size_t j = 1;
+        int path[6], np = 0;
+        while (j < k && np < 6 && wl[j] <= 2 && cmd_number(w[j], wl[j], false) && !memchr(w[j], '.', wl[j])) {
+            path[np++] = atoi(w[j]);
+            j++;
+        }
+        if (np < 2 || path[0] != 0) return false; /* paths as the radio writes them: 0 7 1 */
+        if (IS(0, "get") || IS(0, "choices")) return j == k && np <= 4; /* reads (the radio's cmd::writes) */
+        if (j == k && np > 3) { j--; np--; } /* "set 0 8 3 8": the last number is the value */
+        if (j == k) return false; /* set needs a value */
+        if (path[1] == 9) return false;
+        if (path[1] == 8 && np >= 3 && (path[2] == 2 || path[2] == 8)) return false;
+        if (path[1] == 5 && np >= 3 && (path[2] == 3 || path[2] == 6 || path[2] == 7)) return false;
+        return true;
+    }
+    if (!IS(0, "slot")) return false;
+    if (k == 1) return true;
+    if (wl[1] != 1 || ((w[1][0] | 0x20) < 'a' || (w[1][0] | 0x20) > 'c')) return false;
+    static const char *const WORDS[] = {"vfo", "active", "fm", "nfm", "am", "nam", "wfm", "low", "mid", "high", NULL};
+    static const char *const TONES[] = {"tone", "rxtone", "txtone", NULL};
+    /* a VFO's step as the radio spells it (slot::STEPS, spaces dropped; ferrite#816) */
+    static const char *const STEP_WORDS[] = {"10Hz", "50Hz", "100Hz", "500Hz", "1kHz", "2.5kHz", "5kHz", "6.25kHz",
+                                             "8.33kHz", "10kHz", "12.5kHz", "25kHz", "50kHz", "100kHz", NULL};
+    for (size_t j = 2; j < k; j++) {
+        if (cmd_word_in(w[j], wl[j], WORDS)) continue;
+        if (cmd_word_in(w[j], wl[j], TONES)) { if (++j >= k || !cmd_tone(w[j], wl[j])) return false; continue; }
+        if (IS(j, "offset")) {
+            if (++j >= k || !(IS(j, "off") || cmd_number(w[j], wl[j], true))) return false;
+            continue;
+        }
+        if (IS(j, "split")) { if (++j >= k || !cmd_number(w[j], wl[j], false)) return false; continue; }
+        if (IS(j, "sql")) { if (++j >= k || wl[j] != 1 || w[j][0] < '0' || w[j][0] > '9') return false; continue; }
+        if (IS(j, "step")) { if (++j >= k || !cmd_word_in(w[j], wl[j], STEP_WORDS)) return false; continue; }
+        if (cmd_number(w[j], wl[j], false)) continue; /* the frequency in MHz */
+        return false;
+    }
+    return true;
+#undef IS
+}
+
 static bool link_check(uint8_t type, const uint8_t *p, size_t n) {
     if (type == LINK_HELLO) return true;
     /* read only: Live View and the state record pushed to us, or the record asked for */
     if (type == LINK_SUBSCRIBE) return n <= 3 && (n == 0 || (p[0] & ~(SUB_UI | SUB_STATE)) == 0);
     if (type == LINK_STATE) return n == 0;
-    if (type == LINK_CMD) return n == sizeof THEME_GET - 1 && !memcmp(p, THEME_GET, n);
+    if (type == LINK_CMD) return (n == sizeof THEME_GET - 1 && !memcmp(p, THEME_GET, n)) || cmd_allowed((const char *)p, n);
+    if (type == LINK_MORE) return n == 0;
+    /* the band scope (LINK-84): a read, STOP, or START with its centre, step and bars; it mutes no TX path */
+    if (type == LINK_SCOPE) return n == 0 || (n == 1 && p[0] == SCOPE_STOP) || (n == 8 && p[0] == SCOPE_START);
     if (s_spk_type && type == s_spk_type) return n == 0 || (n == 1 && p[0] <= 1);
     if (type == LINK_SLOT) { /* a read, or the VFO's frequency and mode, the power, the active slot: nothing else */
         if (n < 1 || p[0] > 2) return false;
@@ -1249,7 +1364,7 @@ static bool link_send(uint8_t type, const uint8_t *p, size_t n) {
         ESP_LOGE(TAG, "refusing link frame 0x%02X", type);
         return false;
     }
-    uint8_t body[64], wire[80];
+    uint8_t body[4 + CMD_LINE_MAX + 4], wire[sizeof body + sizeof body / 254 + 4];
     body[0] = type;
     body[1] = ++s_link_seq;
     memcpy(body + 2, p, n);
@@ -1279,6 +1394,7 @@ static void link_open(void) {
     s_spk_sent = 0;           /* the new session: the speaker setting again */
     s_spk_type = 0;           /* and its message type once HELLO says the version */
     s_fw_old = false;
+    scope_forget();
     s_spk_off_radio = -1;
     radio_live_lock();
     hc_state_forget();
@@ -1300,6 +1416,226 @@ static void subscribe(bool renew) {
     s_subscribed = esp_timer_get_time();
 }
 
+/* ---- the pages' line commands (LINK-34): one at a time, the whole answer gathered over MORE ---- */
+#define UC_TEXT_MAX 16384
+static struct {
+    SemaphoreHandle_t mx;
+    char want[CMD_LINE_MAX + 1], stop[24];
+    int want_ticket, ticket, result; /* result: -1 running, 0 answered, 1 refused */
+    bool running, wait_more;
+    int64_t sent, more_at;
+    char *text;
+    size_t len;
+} s_uc = {.result = 1};
+
+int radio_cmd(const char *line, const char *stop_at) {
+    if (!radio_connected() || !s_uc.mx || !cmd_allowed(line, strlen(line))) return 0;
+    xSemaphoreTake(s_uc.mx, portMAX_DELAY);
+    strlcpy(s_uc.want, line, sizeof s_uc.want);
+    strlcpy(s_uc.stop, stop_at ? stop_at : "", sizeof s_uc.stop);
+    int t = ++s_uc.want_ticket;
+    xSemaphoreGive(s_uc.mx);
+    return t;
+}
+
+int radio_cmd_result(int ticket, char *out, size_t cap) {
+    if (!s_uc.mx) return RC_GONE;
+    xSemaphoreTake(s_uc.mx, portMAX_DELAY);
+    int r;
+    if (ticket != s_uc.want_ticket) r = RC_GONE;           /* another command since */
+    else if (ticket != s_uc.ticket || s_uc.result < 0) r = RC_PENDING;
+    else {
+        r = s_uc.result ? RC_REFUSED : RC_OK;
+        if (out && cap) strlcpy(out, s_uc.text ? s_uc.text : "", cap);
+    }
+    xSemaphoreGive(s_uc.mx);
+    return r;
+}
+
+static void ucmd_append(const uint8_t *p, int n) {
+    if (!s_uc.text || n <= 0) return;
+    if (s_uc.len + n > UC_TEXT_MAX - 1) n = UC_TEXT_MAX - 1 - s_uc.len;
+    memcpy(s_uc.text + s_uc.len, p, n);
+    s_uc.len += n;
+    s_uc.text[s_uc.len] = 0;
+}
+
+static void ucmd_done(int result) {
+    s_uc.result = result;
+    s_uc.running = s_uc.wait_more = false;
+}
+
+/* CMD's or MORE's answer: status; answered: the "more" byte then text; refused: the reason */
+static void ucmd_answer(uint8_t status, const uint8_t *pl, int pn) {
+    xSemaphoreTake(s_uc.mx, portMAX_DELAY);
+    if (status) { ucmd_append(pl + 1, pn - 1); if (!s_uc.len) ucmd_append((const uint8_t *)"refused", 7); ucmd_done(1); }
+    else {
+        bool more = pn >= 2 && pl[1];
+        size_t before = s_uc.len;
+        ucmd_append(pl + 2, pn - 2);
+        bool stop = s_uc.stop[0] && strstr(s_uc.text + (before > 24 ? before - 24 : 0), s_uc.stop);
+        if (!more || stop || s_uc.len >= UC_TEXT_MAX - 1) ucmd_done(0);
+        else { s_uc.wait_more = true; s_uc.more_at = esp_timer_get_time() + (pn > 2 ? 0 : 100000); }
+    }
+    s_uc.sent = esp_timer_get_time();
+    xSemaphoreGive(s_uc.mx);
+}
+
+/* from the session loops: start a wanted command, ask for more, give up after 6 s of silence. True: a command is
+ * running (the theme read waits) */
+static bool ucmd_step(int64_t now) {
+    if (!s_uc.mx) return false;
+    xSemaphoreTake(s_uc.mx, portMAX_DELAY);
+    char line[CMD_LINE_MAX + 1] = "";
+    bool more = false;
+    if (s_uc.want_ticket != s_uc.ticket) { /* a new one ends whatever runs (the radio's rule too) */
+        s_uc.ticket = s_uc.want_ticket;
+        strlcpy(line, s_uc.want, sizeof line);
+        s_uc.len = 0;
+        if (s_uc.text) s_uc.text[0] = 0;
+        s_uc.result = -1;
+        s_uc.running = true;
+        s_uc.wait_more = false;
+        s_uc.sent = now;
+    } else if (s_uc.running && s_uc.wait_more && now >= s_uc.more_at) {
+        s_uc.wait_more = false;
+        s_uc.sent = now;
+        more = true;
+    } else if (s_uc.running && now - s_uc.sent > 6000000) {
+        s_uc.len = 0;
+        ucmd_append((const uint8_t *)"no answer from the radio", 24);
+        ucmd_done(1);
+    }
+    bool running = s_uc.running;
+    xSemaphoreGive(s_uc.mx);
+    if (line[0]) { ESP_LOGI(TAG, "line command \"%s\"", line); link_send(LINK_CMD, (const uint8_t *)line, strlen(line)); }
+    else if (more) link_send(LINK_MORE, NULL, 0);
+    return running;
+}
+
+/* ---- the band scope (LINK-84): one op at a time from the page, sent by the session loop; the head and sweeps ---- */
+static SemaphoreHandle_t s_sc_mx;
+static radio_scope_t s_sc;                 /* what the page reads (radio_scope_get) */
+static uint8_t s_sc_join[RADIO_SCOPE_MAX]; /* a sweep's groups put together (240 bars whole come in two events) */
+static int s_sc_got = -1, s_sc_count;      /* levels joined so far (-1: waiting for a first part), its count */
+static volatile int s_sc_op = -1;          /* SCOPE_STOP, SCOPE_START, 2 read; -1 none */
+static uint32_t s_sc_centre;
+static uint16_t s_sc_step;
+static uint8_t s_sc_bars;
+static int64_t s_sc_sent;
+
+static void scope_want(int op, uint32_t centre10, uint16_t step10, uint8_t bars) {
+    if (!s_sc_mx) return;
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    s_sc_centre = centre10, s_sc_step = step10, s_sc_bars = bars;
+    s_sc_op = op;
+    xSemaphoreGive(s_sc_mx);
+}
+void radio_scope_start(uint32_t centre10, uint16_t step10, uint8_t bars) { scope_want(SCOPE_START, centre10, step10, bars); }
+void radio_scope_stop(void) { scope_want(SCOPE_STOP, 0, 0, 0); }
+void radio_scope_read(void) { if (s_sc_op < 0) scope_want(2, 0, 0, 0); }
+bool radio_scope_get(radio_scope_t *out) {
+    if (!s_sc_mx) return false;
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    *out = s_sc;
+    xSemaphoreGive(s_sc_mx);
+    return out->known;
+}
+
+/* a new session: nothing is known of the scope (the radio closes one we had when we went quiet) */
+static void scope_forget(void) {
+    if (!s_sc_mx) return;
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    unsigned seq = s_sc.seq;
+    memset(&s_sc, 0, sizeof s_sc);
+    s_sc.seq = seq + 1;
+    s_sc_got = -1;
+    s_sc_op = -1;
+    xSemaphoreGive(s_sc_mx);
+}
+
+/* the head: flags, centre (u32, 10 Hz), step (u16, 10 Hz), bars, dwell (0.1 ms), listen (u32, 10 Hz); LE */
+static void scope_head(const uint8_t *b) {
+    s_sc.known = true;
+    s_sc.flags = b[0];
+    s_sc.centre10 = b[1] | b[2] << 8 | b[3] << 16 | (uint32_t)b[4] << 24;
+    s_sc.step10 = b[5] | b[6] << 8;
+    s_sc.bars = b[7];
+    s_sc.dwell = b[8];
+    s_sc.listen10 = b[9] | b[10] << 8 | b[11] << 16 | (uint32_t)b[12] << 24;
+    s_sc.seq++;
+}
+
+/* SCOPE's answer: status, then the head; refused (Invalid): the reason as text */
+static void scope_answer(uint8_t status, const uint8_t *pl, int pn) {
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    if (status == 0 && pn >= 1 + SCOPE_HEAD) { scope_head(pl + 1); s_sc.why[0] = 0; s_sc.unsupported = false; }
+    else {
+        if (status == ST_UNKNOWN_TYPE) {
+            s_sc.unsupported = true;
+            strlcpy(s_sc.why, "This radio's Ferrite has no band scope over the link (newer than 0.9.18)", sizeof s_sc.why);
+        } else {
+            int k = pn - 1 > (int)sizeof s_sc.why - 1 ? (int)sizeof s_sc.why - 1 : pn - 1;
+            if (k > 0) { memcpy(s_sc.why, pl + 1, k); s_sc.why[k] = 0; }
+            else snprintf(s_sc.why, sizeof s_sc.why, "refused (status %u)", status);
+        }
+        s_sc.refusals++;
+        s_sc.seq++;
+    }
+    xSemaphoreGive(s_sc_mx);
+}
+
+/* EVENT kind 10: the head alone, or the head and part of a sweep: count, bars in a group, first group, levels */
+static void scope_event(const uint8_t *b, int n) {
+    if (n < SCOPE_HEAD) return;
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    scope_head(b);
+    if (n >= SCOPE_HEAD + 3) {
+        uint8_t count = b[13], per = b[14] ? b[14] : 1, first = b[15];
+        const uint8_t *lv = b + 16;
+        int k = n - 16;
+        if (first == 0) { s_sc_got = 0; s_sc_count = count; }
+        if (s_sc_got >= 0 && count == s_sc_count && first == s_sc_got) {
+            if (s_sc_got + k > RADIO_SCOPE_MAX) k = RADIO_SCOPE_MAX - s_sc_got;
+            memcpy(s_sc_join + s_sc_got, lv, k > 0 ? k : 0);
+            s_sc_got += k > 0 ? k : 0;
+            if (s_sc_got * per >= s_sc.bars) { /* whole */
+                memcpy(s_sc.levels, s_sc_join, s_sc_got);
+                s_sc.nlevels = s_sc_got;
+                s_sc.per = per;
+                s_sc.sweeps++;
+                s_sc_got = -1;
+            }
+        } else s_sc_got = -1; /* its first part was lost: wait for the next sweep */
+    }
+    xSemaphoreGive(s_sc_mx);
+}
+
+/* from the session loops: the page's op, and a read every 4 s while the scope is ours (it closes 10 s after we go
+ * quiet; SUBSCRIBE's renewals keep the session alive too) */
+static void scope_step(int64_t now) {
+    if (!s_sc_mx) return;
+    uint8_t p[8];
+    size_t n = 0;
+    xSemaphoreTake(s_sc_mx, portMAX_DELAY);
+    int op = s_sc_op;
+    s_sc_op = -1;
+    if (op == SCOPE_START) {
+        p[0] = SCOPE_START;
+        p[1] = s_sc_centre, p[2] = s_sc_centre >> 8, p[3] = s_sc_centre >> 16, p[4] = s_sc_centre >> 24;
+        p[5] = s_sc_step, p[6] = s_sc_step >> 8, p[7] = s_sc_bars;
+        n = 8;
+    } else if (op == SCOPE_STOP) { p[0] = SCOPE_STOP; n = 1; }
+    else if (op < 0 && !(s_sc.flags & RADIO_SCOPE_YOURS)) op = -2;
+    else if (op < 0 && now - s_sc_sent < 4000000) op = -2;
+    xSemaphoreGive(s_sc_mx);
+    if (op == -2) return;
+    s_sc_sent = now;
+    if (op == SCOPE_START) ESP_LOGI(TAG, "scope start: centre %lu0 Hz, step %u0 Hz, %u bars", (unsigned long)s_sc_centre, s_sc_step, s_sc_bars);
+    else if (op == SCOPE_STOP) ESP_LOGI(TAG, "scope stop");
+    link_send(LINK_SCOPE, p, n);
+}
+
 /* one frame from the radio, CRC checked: type, seq, payload */
 static void link_frame(const uint8_t *f, int n) {
     uint8_t type = f[0];
@@ -1313,6 +1649,8 @@ static void link_frame(const uint8_t *f, int n) {
             radio_live_unlock();
             if (r == 0) s_lv_new = true;
             else if (r == 2) { s_lv_resyncs++; subscribe(false); }
+        } else if (pl[0] == EV_SCOPE) {
+            scope_event(pl + 1, pn - 1);
         } else if (pl[0] == EV_STATE) {
             s_st_events++;
             radio_live_lock();
@@ -1342,6 +1680,9 @@ static void link_frame(const uint8_t *f, int n) {
         if (ok) { s_st_ok = true; s_lv_new = true; s_st_at = esp_timer_get_time(); }
         return;
     }
+    if (type == (LINK_SCOPE | 0x80)) { if (s_sc_mx) scope_answer(status, pl, pn); return; }
+    if ((type == (LINK_CMD | 0x80) || type == (LINK_MORE | 0x80)) && s_uc.running) { ucmd_answer(status, pl, pn); return; }
+    if (type == (LINK_MORE | 0x80)) return;
     if (type == (LINK_CMD | 0x80)) { /* "0 7 1 Theme: Daylight" after the "more" byte */
         char t[64];
         int at = status == 0 ? 2 : 1; /* status, then (answered) the "more" byte, then the text */
@@ -1666,6 +2007,8 @@ static void session(void) {
             asked_state = now;
         }
         static int64_t asked_theme;
+        if (ucmd_step(now)) asked_theme = now; /* a page's command runs: the theme read waits (a CMD ends it) */
+        scope_step(now);
         if (s_subscribed && now - asked_theme > 3000000) { /* the radio's theme: Touch draws in it (0 7 1) */
             link_send(LINK_CMD, (const uint8_t *)THEME_GET, sizeof THEME_GET - 1);
             asked_theme = now;
@@ -1876,6 +2219,8 @@ static void ble_session(void) {
             link_send(LINK_STATE, NULL, 0);
             asked_state = now;
         }
+        if (ucmd_step(now)) asked_theme = now;
+        scope_step(now);
         if (s_subscribed && !s_theme_refused && now - asked_theme > 10000000) {
             link_send(LINK_CMD, (const uint8_t *)THEME_GET, sizeof THEME_GET - 1);
             asked_theme = now;
@@ -2001,6 +2346,9 @@ static void session_task(void *arg) {
 
 void radio_start(void) {
     s_live_mx = xSemaphoreCreateMutex();
+    s_uc.mx = xSemaphoreCreateMutex();
+    s_sc_mx = xSemaphoreCreateMutex();
+    s_uc.text = heap_caps_calloc(1, UC_TEXT_MAX, MALLOC_CAP_SPIRAM);
     if (hc_msg_subscribe() != LINK_SUBSCRIBE || hc_msg_event() != LINK_EVENT || hc_msg_state() != LINK_STATE)
         ESP_LOGE(TAG, "link numbers differ from ferrite-core's: Live View off");
     s_px = heap_caps_calloc(MW * MH, 2, MALLOC_CAP_SPIRAM);

@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
     if (kind == TV_HOME) tv_draw_area(&in, kind);
     tv_draw_keys(&in);
     tv_draw_theme_icon(th == TV_NIGHT ? TV_MODE_NIGHT : th == TV_DAY ? TV_MODE_DAY : TV_MODE_RADIO, th, false);
+    tv_draw_rmenu_icon(th, false, false);
     /* the header as ui.c draws it: the logo, FERRITE, Radio view, Wi-Fi (full), the gear; images tinted as ui.c's go() */
     display_tint(th == TV_NIGHT ? TINT_NIGHT : th == TV_DAY ? TINT_DAY : th == TV_CYBER ? TINT_GROUND : TINT_OFF, tv_bg(th));
     display_blit_scaled((const uint16_t *)logo_anim_start, LOGO_SIZE, 0, 0, LOGO_SIZE, LOGO_SIZE, LOGO_X, LOGO_Y, 1);

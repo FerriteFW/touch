@@ -3,8 +3,10 @@
  *      on Waveshare's 7B included: same RPC numbers and packet header, and 2.x only warns about the version);
  *   2. older than 3.1.0: send it the 3.1.0 image this carries, checked by SHA-256, and restart the C6 into it;
  *   3. mark Ferrite Touch (ota_1) to start, and restart into it.
- * A C6 that never answers (one already on 3.x may not speak to a 2.x host) counts as done: Ferrite Touch shows the
- * C6's version on About, and says so if Wi-Fi can't start. Nothing here touches NVS: settings survive. */
+ * A C6 that doesn't tell its version gets the update anyway: Waveshare's stock C6 firmware (it reports esp_hosted
+ * 0.0.0) never answers the version request but takes the update. One that refuses to start an update too (one
+ * already on 3.x may not speak to a 2.x host) counts as done: Ferrite Touch shows the C6's version on About, and
+ * says so if Wi-Fi can't start. Nothing here touches NVS: settings survive. */
 #include <stdio.h>
 #include <string.h>
 
@@ -55,17 +57,18 @@ static bool c6_version(esp_hosted_coprocessor_fwver_t *v, int tries) {
     return false;
 }
 
-/* the image this carries into the C6; true once the C6 restarts into it */
-static bool c6_update(unsigned from_major) {
+/* the image this carries into the C6: C6_OK once it restarts into it, C6_REFUSED if it wouldn't start an update */
+enum { C6_FAILED, C6_OK, C6_REFUSED };
+static int c6_update(unsigned from_major) {
     size_t n = c6_end - c6_start;
     if (n < 65536 || c6_start[0] != 0xE9 || c6_start[12] != 0x0D) { /* an app image for chip id 0x0D, the C6 */
         say(1, "The Wi-Fi chip image in this setup is damaged.", WARN);
-        return false;
+        return C6_FAILED;
     }
     esp_err_t e = esp_hosted_slave_ota_begin();
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "C6 OTA begin: %s", esp_err_to_name(e));
-        return false;
+        return C6_REFUSED;
     }
     for (size_t at = 0; at < n && e == ESP_OK; at += 1024) {
         size_t k = n - at < 1024 ? n - at : 1024;
@@ -74,23 +77,23 @@ static bool c6_update(unsigned from_major) {
     }
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "C6 OTA write: %s", esp_err_to_name(e)); /* never ended: the C6 keeps what it has */
-        return false;
+        return C6_FAILED;
     }
     bar(n, n);
     if ((e = esp_hosted_slave_ota_end()) != ESP_OK) {
         ESP_LOGE(TAG, "C6 OTA end: %s", esp_err_to_name(e));
-        return false;
+        return C6_FAILED;
     }
     if (from_major < 2) {
         /* esp_hosted 1.x (what Waveshare's 7B ships) has no activate: its OTA end sets the new image to boot and
          * restarts the C6 itself 5 s later */
         ESP_LOGI(TAG, "C6 on %u.x: it restarts into the new image by itself", from_major);
         vTaskDelay(pdMS_TO_TICKS(6000));
-        return true;
+        return C6_OK;
     }
     e = esp_hosted_slave_ota_activate();
     ESP_LOGW(TAG, "C6 activate: %s", esp_err_to_name(e));
-    return e == ESP_OK;
+    return e == ESP_OK ? C6_OK : C6_FAILED;
 }
 
 static void start_touch(void) {
@@ -125,22 +128,32 @@ void app_main(void) {
     say(0, "Checking the Wi-Fi chip...", SUB);
     esp_hosted_coprocessor_fwver_t v;
     char b[96];
-    if (!c6_version(&v, 20)) {
-        say(0, "The Wi-Fi chip didn't answer: it may be up to date already.", SUB);
-        start_touch();
+    if (!c6_version(&v, 10)) {
+        /* no version: Waveshare's stock C6 firmware, or one on 3.x that won't talk to this 2.x host. Treat it as
+         * the old 1.x (OTA end restarts it by itself) and let it decide: it either takes the update or refuses. */
+        ESP_LOGW(TAG, "the C6 didn't tell its version: trying the update");
+        memset(&v, 0, sizeof v);
+        snprintf(b, sizeof b, "Wi-Fi chip firmware: not saying (an older one)");
+    } else {
+        snprintf(b, sizeof b, "Wi-Fi chip firmware %lu.%lu.%lu", (unsigned long)v.major1, (unsigned long)v.minor1,
+                 (unsigned long)v.patch1);
+        if (v.major1 > C6_WANT_MAJOR || (v.major1 == C6_WANT_MAJOR && v.minor1 >= C6_WANT_MINOR)) {
+            ESP_LOGI(TAG, "%s", b);
+            say(0, b, SUB);
+            start_touch();
+        }
     }
-    snprintf(b, sizeof b, "Wi-Fi chip firmware %lu.%lu.%lu", (unsigned long)v.major1, (unsigned long)v.minor1,
-             (unsigned long)v.patch1);
     ESP_LOGI(TAG, "%s", b);
-    if (v.major1 > C6_WANT_MAJOR || (v.major1 == C6_WANT_MAJOR && v.minor1 >= C6_WANT_MINOR)) {
-        say(0, b, SUB);
-        start_touch();
-    }
     say(0, b, SUB);
     say(1, "Updating it to 3.1.0. Keep the panel powered: about a minute.", TEXT);
-    bool ok = false;
-    for (int attempt = 0; attempt < 3 && !ok; attempt++) ok = c6_update(v.major1);
-    if (!ok) {
+    int r = C6_FAILED;
+    for (int attempt = 0; attempt < 3 && r == C6_FAILED; attempt++) r = c6_update(v.major1);
+    if (r == C6_REFUSED) {
+        ESP_LOGW(TAG, "the C6 wouldn't start an update: taking it as up to date");
+        say(1, "The Wi-Fi chip didn't take an update: it may be up to date already.", SUB);
+        start_touch();
+    }
+    if (r != C6_OK) {
         say(2, "The update didn't go through. Unplug the panel, plug it in again, and it tries again.", WARN);
         for (;;) vTaskDelay(portMAX_DELAY);
     }

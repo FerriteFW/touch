@@ -16,6 +16,8 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # OTA: a new image must prove itself (Wi-Fi up, web server up) or the bootloader rolls back.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=n
+# ESP-IDF v5.5.5 bootloader at INFO overflows the 0x6000 slot before the partition table at 0x8000
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 
 # A crash leaves a core dump in flash; tools/head.py coredump fetches and decodes it.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
@@ -58,6 +60,8 @@ CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=10000
 # The RM-08 mirror build's configuration descriptor is 280 bytes (HID + UAC1 + CDC); the default 256 refuses it.
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 CONFIG_HTTPD_WS_SUPPORT=y
+# ESP-IDF 5.5.5 calls a WebSocket's handler for the opening GET only through this callback (web.c WS_OPEN)
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=6144
 
 # https (web.c, tls.c): the browser's mic needs a secure page. TLS buffers in PSRAM; more sockets for two servers.

@@ -16,6 +16,8 @@ CONFIG_SPIRAM_USE_MALLOC=y
 # OTA: a new image must prove itself (Wi-Fi up, web server up) or the bootloader rolls back.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK=n
+# ESP-IDF v5.5.5 bootloader at INFO overflows the 0x6000 slot before the partition table at 0x8000
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 
 # A crash leaves a core dump in flash; tools/head.py coredump fetches and decodes it.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y

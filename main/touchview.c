@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "display.h"
 #include "live.h"
@@ -128,14 +129,32 @@ static int ink_bottom(int f) {
     display_font_ink(f, &t, &b);
     return b;
 }
+static const char *fit(int f, const char *s, int max_w, char *buf, size_t cap);
 static int text_at_ink(int f, int x, int y, const char *s, uint16_t fg, uint16_t bg, int max_w) {
-    return display_text_f(f, x, y - ink_top(f), s, fg, bg, max_w);
+    char buf[128];
+    return display_text_f(f, x, y - ink_top(f), fit(f, s, max_w, buf, sizeof buf), fg, bg, max_w);
+}
+/* what fits in max_w: the text, or as much as fits and "..." (Dec 27: no more words cut mid-letter) */
+static const char *fit(int f, const char *s, int max_w, char *buf, size_t cap) {
+    if (max_w <= 0 || display_text_width_f(f, s) <= max_w) return s;
+    size_t n = strlen(s);
+    if (n + 4 > cap) n = cap - 4;
+    for (; n > 0; n--) {
+        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--; /* not inside a UTF-8 letter */
+        size_t k = n;
+        while (k > 0 && s[k - 1] == ' ') k--;
+        memcpy(buf, s, k);
+        strcpy(buf + k, "...");
+        if (display_text_width_f(f, buf) <= max_w) return buf;
+    }
+    return "";
 }
 /* text whose ink is centred on cy */
 static int text_mid(int f, int x, int cy, const char *s, uint16_t fg, uint16_t bg, int max_w) {
     int t, b;
+    char buf[128];
     display_font_ink(f, &t, &b);
-    return display_text_f(f, x, cy - (t + b + 1) / 2, s, fg, bg, max_w);
+    return display_text_f(f, x, cy - (t + b + 1) / 2, fit(f, s, max_w, buf, sizeof buf), fg, bg, max_w);
 }
 static int text_right(int f, int xr, int cy, const char *s, uint16_t fg, uint16_t bg) {
     int w = display_text_width_f(f, s);
@@ -236,7 +255,9 @@ static void card_from_state(const hc_state_t *st, int i, card_t *c) {
     if (!(sl->flags & HC_BROADCAST) && (sl->mode == 0 || sl->mode == 1) && sl->power < 3)
         strlcpy(c->power, (const char *[]){"Low", "Mid", "High"}[sl->power], sizeof c->power);
     const char *w = sl->flags & HC_OFF ? "off" : sl->flags & HC_TRANSMITTING ? "tx" : sl->flags & HC_OPEN ? "rx"
-                  : sl->flags & HC_SCANNING ? "scanning" : sl->flags & HC_MUTED ? "muted" : "idle";
+                  : sl->flags & HC_SCANNING ? "scanning" : sl->flags & HC_MUTED ? "muted"
+                  : (sl->flags & HC_BROADCAST) && sl->has_signal ? "rx" /* broadcast has no squelch: a signal is playing */
+                  : "idle";
     strlcpy(c->state, w, sizeof c->state);
     if (sl->has_signal) {
         c->meter = meter_level(sl->dbm);
@@ -760,5 +781,639 @@ void tv_draw_theme_icon(int mode, int theme, bool down) {
             while ((half + 1) * (half + 1) + r * r <= 13 * 13) half++;
             display_fill(cx - half, cy + r, half, 1, fg);
         }
+    }
+}
+
+/* ---- the panel's own pages (touchview.h's TVP_*) ---- */
+const char *const TVP_MODE_WORDS[TVP_MODES] = {"fm", "nfm", "am", "nam", "wfm"};
+static const char *const MODE_LABEL[TVP_MODES] = {"FM", "NFM", "AM", "NAM", "WFM"};
+static const char *const POWER_WORD[3] = {"low", "mid", "high"};
+static const char *const CTCSS[] = {"67.0", "69.3", "71.9", "74.4", "77.0", "79.7", "82.5", "85.4", "88.5", "91.5",
+    "94.8", "97.4", "100.0", "103.5", "107.2", "110.9", "114.8", "118.8", "123.0", "127.3", "131.8", "136.5", "141.3",
+    "146.2", "150.0", "151.4", "156.7", "159.8", "162.2", "165.5", "167.9", "171.3", "173.8", "177.3", "179.9", "183.5",
+    "186.2", "189.9", "192.8", "196.6", "199.5", "203.5", "206.5", "210.7", "218.1", "225.7", "229.1", "233.6", "241.8",
+    "250.3", "254.1"};
+static const char *const OFFSETS[] = {"0.100", "0.500", "0.600", "1.000", "1.600", "2.000", "3.000", "5.000", "7.600",
+    "9.000", "10.000", "12.000", "20.000"};
+const char *tvp_ctcss(int i) { return i >= 0 && i < (int)(sizeof CTCSS / sizeof *CTCSS) ? CTCSS[i] : "100.0"; }
+int tvp_ctcss_count(void) { return sizeof CTCSS / sizeof *CTCSS; }
+const char *tvp_offset(int i) { return i >= 0 && i < (int)(sizeof OFFSETS / sizeof *OFFSETS) ? OFFSETS[i] : "0.600"; }
+int tvp_offset_count(void) { return sizeof OFFSETS / sizeof *OFFSETS; }
+static const char *const STEP_WORDS[] = {"10Hz", "50Hz", "100Hz", "500Hz", "1kHz", "2.5kHz", "5kHz", "6.25kHz",
+                                         "8.33kHz", "10kHz", "12.5kHz", "25kHz", "50kHz", "100kHz"};
+const char *tvp_step_word(int i) { return i >= 0 && i < tvp_step_count() ? STEP_WORDS[i] : "12.5kHz"; }
+int tvp_step_count(void) { return sizeof STEP_WORDS / sizeof *STEP_WORDS; }
+/* "12.5kHz" as "12.5k" (kHz), "500Hz" as it is */
+static void step_label(const char *w, char *out, size_t cap) {
+    size_t n = strspn(w, "0123456789.");
+    snprintf(out, cap, "%.*s%s", (int)n, w, !strcmp(w + n, "kHz") ? "k" : w + n);
+}
+
+static void copy_trim(char *out, size_t cap, const char *s, size_t n);
+/* key=value in a slot line, "" none */
+static void kv(const char *l, const char *key, char *out, size_t cap) {
+    out[0] = 0;
+    size_t kl = strlen(key);
+    for (const char *p = l; (p = strstr(p, key)); p++) {
+        if ((p != l && p[-1] != ' ') || p[kl] != '=') continue;
+        p += kl + 1;
+        size_t n = strcspn(p, " \n");
+        if (n >= cap) n = cap - 1;
+        memcpy(out, p, n);
+        out[n] = 0;
+        return;
+    }
+}
+
+void tvp_parse_slot(tvp_t *p, const char *text) {
+    const char *l = text;
+    while (l && *l && !(l[0] == 'A' + p->slot && (l[1] == '*' || l[1] == ' '))) { l = strchr(l, '\n'); if (l) l++; }
+    if (!l || !*l) return;
+    char line[160];
+    size_t n = strcspn(l, "\n");
+    if (n >= sizeof line) n = sizeof line - 1;
+    memcpy(line, l, n);
+    line[n] = 0;
+    p->have = true;
+    p->active = line[1] == '*';
+    p->scanning = strstr(line, " scanning") != NULL;
+    const char *r = line + 3;
+    const char *mhz = r; /* the frequency: the first word with a point and digits only */
+    for (const char *q = r; *q; q++)
+        if ((q == r || q[-1] == ' ') && *q >= '0' && *q <= '9') {
+            size_t k = strspn(q, "0123456789.");
+            if (memchr(q, '.', k) && (q[k] == ' ' || !q[k])) { mhz = q; break; }
+        }
+    size_t wl = mhz > r ? (size_t)(mhz - r) : 0;
+    while (wl && r[wl - 1] == ' ') wl--;
+    if (wl >= sizeof p->where) wl = sizeof p->where - 1;
+    memcpy(p->where, r, wl);
+    p->where[wl] = 0;
+    p->on_vfo = !strncmp(p->where, "vfo", 3);
+    if (p->on_vfo) strcpy(p->where, "VFO");
+    else if (!strncmp(p->where, "aprs", 4)) strcpy(p->where, "APRS");
+    size_t fl = strspn(mhz, "0123456789.");
+    if (fl >= sizeof p->freq) fl = sizeof p->freq - 1;
+    memcpy(p->freq, mhz, fl);
+    p->freq[fl] = 0;
+    char v[24];
+    kv(line, "mode", v, sizeof v);
+    p->mode = -1;
+    for (int i = 0; i < TVP_MODES; i++) if (!strcasecmp(v, MODE_LABEL[i])) p->mode = i;
+    kv(line, "power", v, sizeof v);
+    p->power = -1;
+    for (int i = 0; i < 3; i++) if (!strcasecmp(v, POWER_WORD[i])) p->power = i;
+    kv(line, "tone", p->tx, sizeof p->tx);
+    if (p->tx[0]) strcpy(p->rx, p->tx);
+    else { kv(line, "txtone", p->tx, sizeof p->tx); kv(line, "rxtone", p->rx, sizeof p->rx); }
+    if (!p->tx[0]) strcpy(p->tx, "off");
+    if (!p->rx[0]) strcpy(p->rx, "off");
+    kv(line, "offset", p->offset, sizeof p->offset);
+    p->split = false;
+    if (!p->offset[0]) { kv(line, "tx", p->offset, sizeof p->offset); p->split = p->offset[0] != 0; }
+    if (!p->offset[0]) strcpy(p->offset, "simplex");
+    kv(line, "sql", v, sizeof v);
+    p->sql = v[0] >= '0' && v[0] <= '9' && !v[1] ? v[0] - '0' : -1;
+    kv(line, "step", v, sizeof v);
+    p->step_i = -1;
+    for (int i = 0; i < tvp_step_count(); i++) if (!strcasecmp(v, STEP_WORDS[i])) p->step_i = i;
+    /* the steppers start at what the radio has */
+    const char *t = strcmp(p->tx, "off") ? p->tx : p->rx;
+    for (int i = 0; i < tvp_ctcss_count(); i++) if (!strcmp(t, CTCSS[i])) p->tone_i = i;
+    if (!p->split && (p->offset[0] == '+' || p->offset[0] == '-')) {
+        double o = atof(p->offset + 1);
+        for (int i = 0; i < tvp_offset_count(); i++) if (o > atof(OFFSETS[i]) - 0.0005 && o < atof(OFFSETS[i]) + 0.0005) p->off_i = i;
+    }
+}
+
+void tvp_parse_xb(tvp_t *p, const char *text) {
+    size_t n = strcspn(text, "\n");
+    if (n >= sizeof p->xb) n = sizeof p->xb - 1;
+    memcpy(p->xb, text, n);
+    p->xb[n] = 0;
+    p->xb_running = strstr(p->xb, "running") != NULL || strstr(p->xb, "started") != NULL;
+}
+
+/* `choices`' lines: "0 7 1 1 Theme: Dark", then "* Dark", "  Daylight" ..., or "typed: a capcode ..." */
+static const char *choice_line(const char *text, int i, size_t *len) {
+    const char *l = text ? strchr(text, '\n') : NULL; /* past the setting's line */
+    int k = 0;
+    while (l && *l) {
+        if (*l == '\n') l++;
+        size_t n = strcspn(l, "\n");
+        if (n >= 3 && (l[0] == '*' || l[0] == ' ') && l[1] == ' ') {
+            if (k++ == i) { *len = n; return l; }
+        }
+        l += n;
+    }
+    return NULL;
+}
+int tvp_choice_count(const char *text) {
+    int n = 0;
+    size_t len;
+    while (choice_line(text, n, &len)) n++;
+    return n;
+}
+bool tvp_choice(const char *text, int i, char *val, size_t vn, bool *now) {
+    size_t n;
+    const char *l = choice_line(text, i, &n);
+    if (!l) return false;
+    *now = l[0] == '*';
+    copy_trim(val, vn, l + 2, n - 2);
+    return true;
+}
+bool tvp_choice_typed(const char *text, char *what, size_t wn) {
+    const char *t = text ? strstr(text, "\ntyped: ") : NULL;
+    if (!t) return false;
+    copy_trim(what, wn, t + 8, strcspn(t + 8, "\n"));
+    return true;
+}
+
+/* `dump`'s setting lines: "set 0 7 1 Dark                    # Theme" and "# 0 9 4 Region: X (changes only on the radio)" */
+static const char *setting_line(const char *dump, int i, size_t *len, bool *note) {
+    int k = 0;
+    for (const char *l = dump; l && *l;) {
+        size_t n = strcspn(l, "\n");
+        if (!strncmp(l, "# Zones", 7) || !strncmp(l, "end", 3)) break;
+        bool set = !strncmp(l, "set 0 ", 6);
+        bool radio = !strncmp(l, "# 0 ", 4) && memchr(l, ':', n);
+        if (set || radio) {
+            if (k++ == i) { *len = n; *note = radio; return l; }
+        }
+        l += n;
+        if (*l) l++;
+    }
+    return NULL;
+}
+int tvp_setting_count(const char *dump) {
+    int n = 0;
+    size_t len;
+    bool note;
+    while (dump && setting_line(dump, n, &len, &note)) n++;
+    return n;
+}
+static void copy_trim(char *out, size_t cap, const char *s, size_t n) {
+    while (n && s[0] == ' ') { s++; n--; }
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\r')) n--;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, s, n);
+    out[n] = 0;
+}
+/* The radio's menu pages that hold others (0 A B's children 1..max), from Ferrite's settings.golden (b1d752a7): a
+ * dump line's path is 0 A B, and C after it only on these; what follows is the value ("set 0 1 2 5 s": Resume, "5 s";
+ * "set 0 7 1 1 Dark": Theme). */
+static const struct { unsigned char a, b, max; } PARENTS[] = {{1, 6, 4}, {2, 6, 4}, {3, 1, 6}, {4, 2, 6}, {4, 5, 2},
+    {5, 5, 7}, {5, 6, 5}, {5, 7, 3}, {5, 9, 9}, {7, 1, 2}, {7, 3, 5}, {7, 4, 5}, {7, 5, 6}, {7, 7, 3}, {8, 2, 3},
+    {8, 5, 5}, {8, 6, 2}, {8, 8, 5}, {9, 1, 3}, {9, 2, 3}, {9, 3, 3}, {9, 7, 2}, {9, 9, 4}};
+static int parent_max(int a, int b) {
+    for (size_t i = 0; i < sizeof PARENTS / sizeof *PARENTS; i++)
+        if (PARENTS[i].a == a && PARENTS[i].b == b) return PARENTS[i].max;
+    return 0;
+}
+bool tvp_setting(const char *dump, int i, char *path, size_t pn, char *name, size_t nn, char *val, size_t vn, bool *note) {
+    size_t n;
+    const char *l = dump ? setting_line(dump, i, &n, note) : NULL;
+    if (!l) return false;
+    const char *e = l + n, *p = l + (*note ? 2 : 4), *q = p;
+    int num[4], k = 0;
+    while (q < e && k < 4) { /* 0, A, B, then C if 0 A B is a page of pages */
+        const char *w = q;
+        int v = 0;
+        while (w < e && *w >= '0' && *w <= '9') v = v * 10 + (*w++ - '0');
+        if (w == q || w - q > 2 || (w < e && *w != ' ' && *w != ':')) break;
+        if (k == 3 && !(v >= 1 && v <= parent_max(num[1], num[2]))) break;
+        num[k++] = v;
+        q = w;
+        if (k == 3 && !parent_max(num[1], num[2])) break;
+        if (q < e && *q == ' ' && k < 4) q++;
+        else break;
+    }
+    while (q > p && q[-1] == ' ') q--;
+    if (q < e && *q == ' ') q++;
+    copy_trim(path, pn, p, q - p);
+    if (path[0] && path[strlen(path) - 1] == ':') path[strlen(path) - 1] = 0;
+    if (*note) { /* "Region: X (changes only on the radio)" */
+        const char *c = memchr(q, ':', e - q);
+        copy_trim(name, nn, q, c ? (size_t)(c - q) : (size_t)(e - q));
+        const char *v = c ? c + 1 : e, *paren = v;
+        while (paren < e && *paren != '(') paren++;
+        copy_trim(val, vn, v, paren - v);
+    } else {
+        const char *h = q;
+        while (h + 3 <= e && strncmp(h, "  #", 3)) h++;
+        if (h + 3 > e) h = e;
+        copy_trim(val, vn, q, h - q);
+        copy_trim(name, nn, h + 3 < e ? h + 3 : e, h + 3 < e ? (size_t)(e - h - 3) : 0);
+    }
+    return true;
+}
+bool tvp_setting_blocked(const char *path) {
+    int a = -1, b = -1, c = -1;
+    sscanf(path, "%d %d %d", &a, &b, &c);
+    if (a != 0) return true;
+    if (b == 9) return true;
+    if (b == 8 && (c == 2 || c == 8)) return true;
+    if (b == 5 && (c == 3 || c == 6 || c == 7)) return true;
+    return false;
+}
+
+/* the section names of the radio's menu (0 1 .. 0 9) */
+static const char *section(const char *path) {
+    static const char *const S[] = {"", "Scan", "Channels", "Tools", "Decode", "APRS", "GPS", "Display", "Transmit",
+                                    "System"};
+    int a = -1, b = -1;
+    sscanf(path, "%d %d", &a, &b);
+    return b >= 1 && b <= 9 ? S[b] : "";
+}
+
+/* hits, as last drawn */
+static struct { short x, y, w, h; int id; } s_hits[96];
+static int s_nhits;
+static void hit_add(int x, int y, int w, int h, int id) {
+    if (s_nhits < (int)(sizeof s_hits / sizeof *s_hits)) {
+        s_hits[s_nhits].x = x; s_hits[s_nhits].y = y; s_hits[s_nhits].w = w; s_hits[s_nhits].h = h;
+        s_hits[s_nhits++].id = id;
+    }
+}
+int tvp_hit(int x, int y) {
+    for (int i = 0; i < s_nhits; i++)
+        if (x >= s_hits[i].x - 3 && x < s_hits[i].x + s_hits[i].w + 3 && y >= s_hits[i].y - 3 && y < s_hits[i].y + s_hits[i].h + 3)
+            return s_hits[i].id;
+    return 0;
+}
+
+static int s_pdown; /* the hit held, while drawing */
+/* a button: on = selected (filled), dim = can't now */
+static void pbtn(int x, int y, int w, int h, int id, const char *label, bool on, bool dim, int f) {
+    bool down = s_pdown == id && id;
+    uint16_t fill = on ? (N ? NIGHT_INK : ink(C_BLUE)) : down ? (N ? NIGHT_INK : gnd(C_FOCUS)) : gnd(C_SURFACE);
+    uint16_t edge = on ? ink(C_BLUE) : ink(down ? C_BLUE : C_LINE);
+    uint16_t fg = on || (down && N) ? on_fill() : ink(dim ? C_DIM : C_TEXT);
+    box(x, y, w, h, 6, 2, edge, fill);
+    if (display_text_width_f(f, label) > w - 10) f = FONT_TB;
+    if (display_text_width_f(f, label) > w - 10) f = FONT_T;
+    int tw = display_text_width_f(f, label);
+    text_mid(f, x + (w - tw) / 2, y + h / 2, label, fg, fill, w - 8);
+    frame(x, y, w, h, 6, 2, edge); /* over the text's ground */
+    if (id && !dim) hit_add(x, y, w, h, id);
+}
+static void val_box(int x, int y, int w, int h, const char *v, uint16_t c);
+static void row_label(int y, int h, const char *s) { text_mid(FONT_T, AX, y + h / 2, s, ink(C_SUB), gnd(C_BG), 120); }
+
+/* right: where the head's buttons on the right start (AX + TV_AREA_W when none) */
+static void page_head(const tvp_t *p, const char *title, const char *sub, int right) {
+    uint16_t bg = gnd(C_BG);
+    int w = right - (AX + 128) - 10;
+    pbtn(AX, AY, 112, 52, TVP_H_BACK, "Back", false, false, FONT_TB);
+    if (sub && sub[0]) text_mid(FONT_T, AX + 128, AY + 44, sub, ink(C_SUB), bg, w);
+    text_mid(FONT_TB, AX + 128, AY + 12, title, ink(C_TEXT), bg, w); /* over the line under it */
+    (void)p;
+}
+static void page_msg(const tvp_t *p) {
+    int y = AY + TV_AREA_H - HINT_H + 2;
+    display_fill(AX, y - 4, TV_AREA_W, 1, ink(C_LINE));
+    uint16_t c = p->msg_kind == 1 ? ink(C_AMBER) : p->msg_kind == 2 ? ink(C_BLUE) : ink(C_SUB);
+    text_mid(FONT_T, AX + 6, y + 16, p->msg, c, gnd(C_BG), TV_AREA_W - 12);
+}
+
+static void menu_page(const tvp_t *p) {
+    page_head(p, "Radio", "From the panel", AX + TV_AREA_W);
+    int y = AY + 76, w = (TV_AREA_W - 2 * 12) / 3;
+    static const char *const SL[3] = {"Slot A", "Slot B", "Slot C"};
+    for (int i = 0; i < 3; i++) {
+        pbtn(AX + i * (w + 12), y, w, 96, TVP_H_SLOT + i, SL[i], false, false, FONT_N);
+    }
+    text_mid(FONT_T, AX, y + 116, "A slot's mode, power, tones, offset", ink(C_SUB), gnd(C_BG), TV_AREA_W);
+    y += 150;
+    pbtn(AX, y, w, 96, TVP_H_SET, "Settings", false, false, FONT_TB);
+    pbtn(AX + w + 12, y, w, 96, TVP_H_XB, "Crossband", false, false, FONT_TB);
+    pbtn(AX + 2 * (w + 12), y, w, 96, TVP_H_SCOPE, "Band scope", false, false, FONT_TB);
+    text_mid(FONT_T, AX, y + 116, "Settings, the repeater, the band", ink(C_SUB), gnd(C_BG), TV_AREA_W);
+}
+
+static void vfo_page(const tvp_t *p) {
+    char title[64], sub[96];
+    snprintf(title, sizeof title, "Slot %c%s", 'A' + p->slot, p->have && p->active ? "  (active)" : "");
+    if (p->have) snprintf(sub, sizeof sub, "%s  %s%s", p->freq, p->where, p->scanning ? "  scanning" : ""); /* the frequency first: a long name is what's cut */
+    else strcpy(sub, "Reading the slot...");
+    page_head(p, title, sub, p->have && !p->active ? AX + TV_AREA_W - 150 : AX + TV_AREA_W);
+    if (p->have && !p->active) pbtn(AX + TV_AREA_W - 150, AY, 150, 52, TVP_H_ACTIVE, "Activate", false, false, FONT_TB);
+    bool can = p->have;
+    int x0 = AX + 128, w = TV_AREA_W - 128, y = AY + 66, h = 52, gap = 10; /* the labels' column: "Squelch" fits */
+    row_label(y, h, "Mode");
+    int bw = (w - 4 * 8) / 5;
+    for (int i = 0; i < TVP_MODES; i++)
+        pbtn(x0 + i * (bw + 8), y, bw, h, TVP_H_MODE + i, MODE_LABEL[i], can && p->mode == i, !can, FONT_TB);
+    y += h + gap;
+    row_label(y, h, "Power");
+    static const char *const PL[3] = {"Low", "Mid", "High"};
+    bw = (w - 2 * 8) / 3;
+    for (int i = 0; i < 3; i++) pbtn(x0 + i * (bw + 8), y, bw, h, TVP_H_POWER + i, PL[i], can && p->power == i, !can, FONT_TB);
+    y += h + gap;
+    /* tone: off, on TX (to open a repeater), on TX and RX (tone squelch) */
+    bool dcs = p->tx[0] == 'D' || p->rx[0] == 'D';
+    bool tx = strcmp(p->tx, "off") != 0, rx = strcmp(p->rx, "off") != 0;
+    int tmode = !tx && !rx ? 0 : tx && rx && !strcmp(p->tx, p->rx) ? 2 : tx && !rx ? 1 : -1;
+    row_label(y, h, "Tone");
+    bw = (w - 12 - 208) / 3;
+    pbtn(x0, y, bw, h, TVP_H_TONE_OFF, "Off", can && tmode == 0, !can, FONT_TB);
+    pbtn(x0 + bw + 4, y, bw, h, TVP_H_TONE_TX, "TX", can && tmode == 1, !can, FONT_TB);
+    pbtn(x0 + 2 * (bw + 4), y, bw, h, TVP_H_TONE_SQL, "TX+RX", can && tmode == 2, !can, FONT_TB);
+    int sx = x0 + w - 208;
+    pbtn(sx, y, 52, h, TVP_H_TONE_DN, "<", false, !can || dcs, FONT_TB);
+    char tv[24];
+    if (dcs || tmode < 0) snprintf(tv, sizeof tv, "%s/%s", p->tx, p->rx);
+    else snprintf(tv, sizeof tv, "%s", tvp_ctcss(p->tone_i));
+    int tw = display_text_width_f(FONT_TB, tv);
+    display_fill(sx + 54, y, 100, h, gnd(C_BG));
+    text_mid(FONT_TB, sx + 54 + (100 - tw) / 2, y + h / 2, tv, ink(tmode > 0 ? C_TEXT : C_SUB), gnd(C_BG), 100);
+    pbtn(sx + 156, y, 52, h, TVP_H_TONE_UP, ">", false, !can || dcs, FONT_TB);
+    y += h + gap;
+    row_label(y, h, "Offset");
+    int omode = p->split ? -1 : p->offset[0] == '-' ? 1 : p->offset[0] == '+' ? 2 : 0;
+    pbtn(x0, y, bw, h, TVP_H_OFF_SIMPLEX, "Off", can && omode == 0, !can, FONT_TB);
+    pbtn(x0 + bw + 4, y, bw, h, TVP_H_OFF_MINUS, "-", can && omode == 1, !can, FONT_TB);
+    pbtn(x0 + 2 * (bw + 4), y, bw, h, TVP_H_OFF_PLUS, "+", can && omode == 2, !can, FONT_TB);
+    pbtn(sx, y, 52, h, TVP_H_OFF_DN, "<", false, !can, FONT_TB);
+    char ov[24];
+    if (p->split) snprintf(ov, sizeof ov, "TX %s", p->offset);
+    else snprintf(ov, sizeof ov, "%s", tvp_offset(p->off_i));
+    tw = display_text_width_f(FONT_TB, ov);
+    display_fill(sx + 54, y, 100, h, gnd(C_BG));
+    text_mid(FONT_TB, sx + 54 + (100 - tw) / 2, y + h / 2, ov, ink(omode > 0 ? C_TEXT : C_SUB), gnd(C_BG), 100);
+    pbtn(sx + 156, y, 52, h, TVP_H_OFF_UP, ">", false, !can, FONT_TB);
+    y += h + gap;
+    /* squelch (any slot) and a VFO's step: Ferrite after 0.9.18 says them in the slot's line (ferrite#816) */
+    row_label(y, h, "Squelch");
+    bool sq = can && p->sql >= 0, st = can && p->step_i >= 0;
+    pbtn(x0, y, 52, h, TVP_H_SQL_DN, "<", false, !sq || p->sql <= 0, FONT_TB);
+    char qv[8] = "-";
+    if (sq) snprintf(qv, sizeof qv, "%d", p->sql);
+    display_fill(x0 + 54, y, 64, h, gnd(C_BG));
+    tw = display_text_width_f(FONT_TB, qv);
+    text_mid(FONT_TB, x0 + 54 + (64 - tw) / 2, y + h / 2, qv, ink(sq ? C_TEXT : C_DIM), gnd(C_BG), 64);
+    pbtn(x0 + 120, y, 52, h, TVP_H_SQL_UP, ">", false, !sq || p->sql >= 9, FONT_TB);
+    text_mid(FONT_T, x0 + 190, y + h / 2, "Step", ink(C_SUB), gnd(C_BG), 80);
+    pbtn(sx, y, 52, h, TVP_H_STEP_DN, "<", false, !st || p->step_i <= 0, FONT_TB);
+    char sv[16] = "-";
+    if (st) step_label(STEP_WORDS[p->step_i], sv, sizeof sv);
+    val_box(sx + 54, y, 100, h, sv, ink(st ? C_TEXT : C_DIM));
+    pbtn(sx + 156, y, 52, h, TVP_H_STEP_UP, ">", false, !st || p->step_i >= tvp_step_count() - 1, FONT_TB);
+    y += h + gap + 4;
+    const char *foot = !p->have ? "" : !p->on_vfo ? "On a channel: no step here"
+                     : p->sql < 0 ? "Squelch and step need Ferrite after 0.9.18" : "";
+    text_mid(FONT_T, AX, y + 10, foot, ink(C_DIM), gnd(C_BG), TV_AREA_W);
+}
+
+int tvp_rows_shown(void) { return 9; }
+#define ROW_H 41
+static void settings_page(const tvp_t *p) {
+    int n = tvp_setting_count(p->dump);
+    char sub[48];
+    if (!p->dump) strcpy(sub, "Reading the radio's settings...");
+    else snprintf(sub, sizeof sub, "%d settings", n);
+    int bx = AX + TV_AREA_W - 3 * 72 - 16;
+    page_head(p, "Radio settings", sub, bx);
+    pbtn(bx, AY, 72, 52, TVP_H_PG_UP, "Up", false, p->first <= 0, FONT_TB);
+    pbtn(bx + 80, AY, 72, 52, TVP_H_PG_DN, "Down", false, p->first + tvp_rows_shown() >= n, FONT_TB);
+    pbtn(bx + 160, AY, 72, 52, TVP_H_REFRESH, "Read", false, false, FONT_TB);
+    uint16_t bg = gnd(C_BG);
+    int y = AY + 64;
+    for (int r = 0; r < tvp_rows_shown(); r++, y += ROW_H) {
+        char path[16], name[48], val[48];
+        bool note;
+        int i = p->first + r;
+        if (!tvp_setting(p->dump, i, path, sizeof path, name, sizeof name, val, sizeof val, &note)) break;
+        bool toggle = !note && !tvp_setting_blocked(path) && (!strcmp(val, "On") || !strcmp(val, "Off"));
+        bool down = s_pdown == TVP_H_ROW + i;
+        uint16_t rb = down ? (N ? NIGHT_INK : gnd(C_FOCUS)) : bg;
+        display_fill(AX, y, TV_AREA_W, ROW_H - 1, rb);
+        display_fill(AX, y + ROW_H - 1, TV_AREA_W, 1, ink(C_LINE));
+        const char *where = section(path);
+        uint16_t fg = down && N ? 0 : ink(C_TEXT), sb = down && N ? 0 : ink(C_DIM);
+        text_mid(FONT_T, AX + 4, y + ROW_H / 2, where, sb, rb, 140);
+        int vw = display_text_width_f(FONT_TB, val);
+        text_mid(FONT_TB, AX + 152, y + ROW_H / 2, name, fg, rb, TV_AREA_W - 152 - vw - 24);
+        uint16_t vc = down && N ? 0 : toggle ? ink(!strcmp(val, "On") ? C_GREEN : C_SUB) : ink(note || tvp_setting_blocked(path) ? C_DIM : C_SUB);
+        text_right(FONT_TB, AX + TV_AREA_W - 8, y + ROW_H / 2, val, vc, rb);
+        display_fill(AX, y + ROW_H - 1, TV_AREA_W, 1, ink(C_LINE)); /* over the texts' ground */
+        hit_add(AX, y, TV_AREA_W, ROW_H - 1, TVP_H_ROW + i);
+    }
+}
+
+static void xb_page(const tvp_t *p) {
+    page_head(p, "Crossband", p->xb[0] ? "" : "Reading...", AX + TV_AREA_W);
+    uint16_t bg = gnd(C_BG);
+    int y = AY + 90;
+    text_mid(FONT_TB, AX, y, p->xb_running ? "Running" : p->xb[0] ? "Off" : "", ink(p->xb_running ? C_GREEN : C_SUB), bg, 0);
+    const char *s = strchr(p->xb, '(');
+    char sides[64] = "";
+    if (s) { copy_trim(sides, sizeof sides, s + 1, strcspn(s + 1, ")")); }
+    else if ((s = strstr(p->xb, "running, "))) copy_trim(sides, sizeof sides, s + 9, strcspn(s + 9, ","));
+    int sf = display_text_width_f(FONT_N, sides) <= TV_AREA_W ? FONT_N : FONT_TB; /* "A 146.52000 <-> B 443.47500" whole */
+    text_mid(sf, AX, y + 60, sides, ink(C_TEXT), bg, TV_AREA_W);
+    y += 120;
+    char lbl[40];
+    if (p->xb_running) strcpy(lbl, "Stop");
+    else if (p->hold_pct > 0) snprintf(lbl, sizeof lbl, "Keep holding... %d%%", p->hold_pct);
+    else strcpy(lbl, "Hold to start");
+    pbtn(AX, y, TV_AREA_W, 96, TVP_H_XB_GO, lbl, p->xb_running, !p->xb[0], FONT_N);
+    if (!p->xb_running && p->hold_pct > 0) display_fill(AX + 6, y + 88, (TV_AREA_W - 12) * p->hold_pct / 100, 4, ink(C_AMBER));
+    text_mid(FONT_T, AX, y + 126, "It transmits what the other slot hears.",
+             ink(C_DIM), bg, TV_AREA_W);
+    text_mid(FONT_T, AX, y + 152, "Sides and timeouts: radio menu 0 3 4", ink(C_DIM), bg, TV_AREA_W);
+}
+
+/* a stepper's value, centred in its box (the small font when it doesn't fit) */
+static void val_box(int x, int y, int w, int h, const char *v, uint16_t c) {
+    uint16_t bg = gnd(C_BG);
+    display_fill(x, y, w, h, bg);
+    int f = display_text_width_f(FONT_TB, v) <= w - 4 ? FONT_TB : FONT_T;
+    int tw = display_text_width_f(f, v);
+    text_mid(f, x + (w - tw) / 2, y + h / 2, v, c, bg, w);
+}
+
+/* a setting's values (`choices`): one a row, the one in use marked; a tap sets it */
+static void choices_page(const tvp_t *p) {
+    int n = tvp_choice_count(p->choices);
+    char sub[64], typed[96];
+    bool is_typed = tvp_choice_typed(p->choices, typed, sizeof typed);
+    if (!p->choices) strcpy(sub, "Reading its values...");
+    else if (is_typed) snprintf(sub, sizeof sub, "MENU %s", p->cpath);
+    else snprintf(sub, sizeof sub, "MENU %s", p->cpath);
+    int bx = AX + TV_AREA_W - 2 * 72 - 8;
+    page_head(p, p->cname, sub, bx);
+    pbtn(bx, AY, 72, 52, TVP_H_PG_UP, "Up", false, p->first <= 0, FONT_TB);
+    pbtn(bx + 80, AY, 72, 52, TVP_H_PG_DN, "Down", false, p->first + tvp_rows_shown() >= n, FONT_TB);
+    uint16_t bg = gnd(C_BG);
+    int y = AY + 64;
+    if (is_typed) {
+        text_mid(FONT_TB, AX, y + 40, typed, ink(C_TEXT), bg, TV_AREA_W);
+        text_mid(FONT_T, AX, y + 80, "No keyboard here: type it on the radio.", ink(C_DIM), bg, TV_AREA_W);
+        return;
+    }
+    for (int r = 0; r < tvp_rows_shown(); r++, y += ROW_H) {
+        char val[64];
+        bool now;
+        int i = p->first + r;
+        if (!tvp_choice(p->choices, i, val, sizeof val, &now)) break;
+        bool down = s_pdown == TVP_H_CHOICE + i;
+        uint16_t rb = down ? (N ? NIGHT_INK : gnd(C_FOCUS)) : bg;
+        display_fill(AX, y, TV_AREA_W, ROW_H - 1, rb);
+        uint16_t fg = down && N ? 0 : ink(now ? C_GREEN : C_TEXT);
+        if (now) text_mid(FONT_TB, AX + 8, y + ROW_H / 2, "*", fg, rb, 20);
+        text_mid(FONT_TB, AX + 36, y + ROW_H / 2, val, fg, rb, TV_AREA_W - 120);
+        if (now) text_right(FONT_T, AX + TV_AREA_W - 8, y + ROW_H / 2, "in use", down && N ? 0 : ink(C_SUB), rb);
+        display_fill(AX, y + ROW_H - 1, TV_AREA_W, 1, ink(C_LINE));
+        hit_add(AX, y, TV_AREA_W, ROW_H - 1, TVP_H_CHOICE + i);
+    }
+}
+
+/* ---- the band scope (LINK-84) ---- */
+const uint16_t TVP_SCOPE_STEPS[8] = {500, 625, 833, 1000, 1250, 2500, 5000, 10000}; /* 5 kHz on (the radio's STEP_MIN) */
+const uint8_t TVP_SCOPE_BARS[4] = {30, 60, 120, 240};
+#define SC_Y (AY + 64)
+#define SC_H 226
+#define SC_W (TV_AREA_W - 52) /* the levels' labels to its right */
+int tvp_scope_bar(int x, int bars) {
+    if (bars <= 0) return 0;
+    int b = (x - AX) * bars / SC_W;
+    return b < 0 ? 0 : b >= bars ? bars - 1 : b;
+}
+static void mhz4(uint32_t f10, char *out, size_t cap) { snprintf(out, cap, "%lu.%04lu", (unsigned long)(f10 / 100000), (unsigned long)(f10 % 100000 / 10)); }
+static void khz(uint16_t s10, char *out, size_t cap) { /* "12.5k" */
+    if (s10 % 100 == 0) snprintf(out, cap, "%uk", s10 / 100);
+    else if (s10 % 10 == 0) snprintf(out, cap, "%u.%uk", s10 / 100, s10 % 100 / 10);
+    else snprintf(out, cap, "%u.%02uk", s10 / 100, s10 % 100);
+}
+/* dBm on the graph: -130 at the floor, -40 at the top */
+static int sc_y(int dbm) {
+    int v = (dbm + 130) * SC_H / 90;
+    return v < 0 ? 0 : v > SC_H ? SC_H : v;
+}
+static void scope_page(const tvp_t *p) {
+    char title[48], sub[96], a[24], b[24];
+    const typeof(p->sc) *s = &p->sc;
+    khz(s->step10, a, sizeof a);
+    if (!s->known) strcpy(sub, s->unsupported ? "Not in this radio's Ferrite" : "Asking the radio...");
+    else if (s->running) snprintf(sub, sizeof sub, "%s%d x %s", s->listening ? "Listening, " : s->yours ? "On: " : "Radio's: ",
+                                  s->bars, a);
+    else snprintf(sub, sizeof sub, "Off: %d x %s", s->bars, a);
+    strcpy(title, "Band scope");
+    page_head(p, title, sub, AX + TV_AREA_W - 150);
+    bool can = s->known && !s->unsupported;
+    pbtn(AX + TV_AREA_W - 150, AY, 150, 52, TVP_H_SC_GO, s->running && s->yours ? "Stop" : "Start", s->running && s->yours,
+         !can || (s->running && !s->yours), FONT_TB);
+    uint16_t bg = gnd(C_BG), line = ink(C_LINE);
+    int gy = SC_Y, x0 = AX, gw = SC_W;
+    /* the grid: -120, -100, -80, -60 dBm */
+    for (int d = -120; d <= -60; d += 20) {
+        int yy = gy + SC_H - sc_y(d);
+        for (int x = x0; x < x0 + gw; x += 8) display_fill(x, yy, 4, 1, line);
+    }
+    int n = s->nlevels, peak = -1;
+    if (s->running && n > 0 && s->levels) {
+        for (int i = 0; i < n; i++) {
+            int xa = x0 + i * gw / n, xb = x0 + (i + 1) * gw / n;
+            int w = xb - xa > 2 ? xb - xa - 1 : xb - xa;
+            if (!s->levels[i]) { display_fill(xa, gy + SC_H - 2, w, 2, ink(C_DIM)); continue; }
+            int h = sc_y(s->levels[i] - 160);
+            if (h > 0) display_fill(xa, gy + SC_H - h, w, h, ink(C_BLUE));
+            if (peak < 0 || s->levels[i] > s->levels[peak]) peak = i;
+        }
+        if (peak >= 0) { /* the strongest, green */
+            int xa = x0 + peak * gw / n, xb = x0 + (peak + 1) * gw / n, h = sc_y(s->levels[peak] - 160);
+            display_fill(xa, gy + SC_H - h, xb - xa > 2 ? xb - xa - 1 : xb - xa, h, ink(C_GREEN));
+        }
+    } else if (can) {
+        text_mid(FONT_TB, x0, gy + SC_H / 2, s->running ? "Waiting for a sweep..." : "Start it to see the band",
+                 ink(C_DIM), bg, gw);
+    }
+    for (int d = -120; d <= -60; d += 20) { /* the levels' labels, over the bars */
+        char t[8];
+        snprintf(t, sizeof t, "%d", d);
+        text_right(FONT_T, AX + TV_AREA_W - 2, gy + SC_H - sc_y(d), t, ink(C_DIM), bg);
+    }
+    /* the centre, amber */
+    for (int yy = gy; yy < gy + SC_H; yy += 6) display_fill(x0 + gw / 2, yy, 1, 3, ink(C_AMBER));
+    /* the edges' frequencies and the centre's: bar i at centre + (i - bars / 2) x step */
+    int y = gy + SC_H + 20;
+    if (s->known && s->centre10) {
+        uint32_t lo = s->centre10 - (uint32_t)(s->bars / 2) * s->step10, hi = s->centre10 + (uint32_t)(s->bars - 1 - s->bars / 2) * s->step10;
+        mhz4(lo, a, sizeof a);
+        text_mid(FONT_T, x0 + 2, y, a, ink(C_SUB), bg, 160);
+        mhz4(hi, a, sizeof a);
+        text_right(FONT_T, x0 + gw - 2, y, a, ink(C_SUB), bg);
+        mhz4(s->centre10, a, sizeof a);
+        int tw = display_text_width_f(FONT_TB, a);
+        text_mid(FONT_TB, x0 + (gw - tw) / 2, y, a, ink(C_TEXT), bg, 160);
+    } else if (s->known) text_mid(FONT_T, x0, y, "Centred on the active slot", ink(C_SUB), bg, gw);
+    display_fill(x0, gy + SC_H, gw, 1, line); /* over the labels' ground */
+    y += 32;
+    if (peak >= 0 && s->centre10) {
+        int per = s->per > 0 ? s->per : 1;
+        int32_t bar = peak * per + (per - 1) / 2 - s->bars / 2;
+        mhz4((uint32_t)((int32_t)s->centre10 + bar * (int32_t)s->step10), b, sizeof b);
+        snprintf(sub, sizeof sub, "Strongest %d dBm at %s MHz", s->levels[peak] - 160, b);
+        text_mid(FONT_T, x0, y, sub, ink(C_GREEN), bg, gw);
+    } else if (s->listening) {
+        mhz4(s->listen10, b, sizeof b);
+        snprintf(sub, sizeof sub, "Listening on %s MHz (%s)", b, s->open ? "open" : "closed");
+        text_mid(FONT_T, x0, y, sub, ink(C_SUB), bg, gw);
+    }
+    /* centre, step, bars */
+    y += 22;
+    int h = 52;
+    bool mine = can && !(s->running && !s->yours);
+    pbtn(x0, y, 56, h, TVP_H_SC_LEFT, "<<", false, !mine || !s->centre10, FONT_TB);
+    pbtn(x0 + 62, y, 56, h, TVP_H_SC_RIGHT, ">>", false, !mine || !s->centre10, FONT_TB);
+    int si = -1, bi = -1;
+    for (int i = 0; i < 8; i++) if (TVP_SCOPE_STEPS[i] == s->step10) si = i;
+    for (int i = 0; i < 4; i++) if (TVP_SCOPE_BARS[i] == s->bars) bi = i;
+    int sx = x0 + 128; /* label, a gap, <, value, > */
+    text_mid(FONT_T, sx, y + h / 2, "Step", ink(C_SUB), bg, 70);
+    pbtn(sx + 72, y, 44, h, TVP_H_SC_STEP_DN, "<", false, !mine || si <= 0, FONT_TB);
+    khz(s->step10, a, sizeof a);
+    val_box(sx + 118, y, 104, h, s->known ? a : "-", ink(C_TEXT));
+    pbtn(sx + 224, y, 44, h, TVP_H_SC_STEP_UP, ">", false, !mine || si < 0 || si >= 7, FONT_TB);
+    int bx = x0 + 410;
+    text_mid(FONT_T, bx, y + h / 2, "Bars", ink(C_SUB), bg, 70);
+    pbtn(bx + 72, y, 44, h, TVP_H_SC_BARS_DN, "<", false, !mine || bi <= 0, FONT_TB);
+    snprintf(a, sizeof a, "%d", s->bars);
+    val_box(bx + 118, y, 60, h, s->known ? a : "-", ink(C_TEXT));
+    pbtn(bx + 180, y, 44, h, TVP_H_SC_BARS_UP, ">", false, !mine || bi < 0 || bi >= 3, FONT_TB);
+    if (mine && s->running && s->centre10) hit_add(x0, gy, gw, SC_H, TVP_H_SC_GRAPH);
+}
+
+void tvp_draw(const tvp_t *p, int theme) {
+    T = theme;
+    s_nhits = 0;
+    s_pdown = p->down;
+    display_offscreen_begin();
+    display_fill(AX, AY, TV_AREA_W, TV_AREA_H, gnd(C_BG));
+    if (p->page == TVP_MENU) menu_page(p);
+    else if (p->page == TVP_VFO) vfo_page(p);
+    else if (p->page == TVP_SETTINGS) settings_page(p);
+    else if (p->page == TVP_XB) xb_page(p);
+    else if (p->page == TVP_CHOICES) choices_page(p);
+    else if (p->page == TVP_SCOPE) scope_page(p);
+    page_msg(p);
+    display_offscreen_end(AX, AY, TV_AREA_W, TV_AREA_H);
+}
+
+/* the header's Radio menu button: three sliders (open: drawn lit) */
+void tv_draw_rmenu_icon(int theme, bool down, bool open) {
+    T = theme;
+    int x = TV_RMENU_X, y = TV_NIGHT_Y, s = TV_NIGHT_S;
+    uint16_t c = down || open ? (N ? NIGHT_INK : gnd(C_FOCUS)) : gnd(C_SURFACE);
+    uint16_t fg = (down || open) && N ? 0 : ink(open ? C_BLUE : C_SUB);
+    display_fill(x, y, s, s, gnd(C_BG));
+    display_round_rect(x, y, s, s, 12, c);
+    if (!N && !down && !open) frame(x, y, s, s, 12, 1, ink(C_LINE));
+    static const signed char KNOB[3] = {24, 10, 30};
+    for (int i = 0; i < 3; i++) {
+        int ly = y + 17 + i * 13;
+        display_fill(x + 13, ly, s - 26, 3, fg);
+        display_round_rect(x + 13 + KNOB[i] - 5, ly - 4, 11, 11, 5, fg);
     }
 }

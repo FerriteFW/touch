@@ -290,7 +290,9 @@
       <p class="note">Use the same USB port and cable as the installer, in Chrome or Edge. <strong>Read the
         chip</strong> briefly puts the panel in its download mode, shows the chip and its revision, then restarts it
         and starts the log. <strong>Capture the log</strong> listens without that; <strong>Restart the panel</strong>
-        then catches it starting up. The report holds the chip details, the panel you picked above and the log.</p>
+        then catches it starting up. The report holds the chip details, the panel selected above, the log, and what
+        the installer did on each install from this browser: the panel picked, the chip it found and the file it
+        wrote.</p>
     </div>
   </div></section>
 </main>
@@ -325,11 +327,58 @@
       .then(m => { $("version").textContent = `LIMITED BETA · ${m.version}`; ok.disabled = false; })
       .catch(() => { st.textContent = "No firmware published for this panel yet."; st.className = "warn"; ok.disabled = true; });
   }
-  for (const r of document.querySelectorAll('input[name="board"]')) r.onchange = () => pick(r.value);
-  pick(document.querySelector('input[name="board"]:checked').value);
+  const board = () => document.querySelector('input[name="board"]:checked')?.value;
+  for (const r of document.querySelectorAll('input[name="board"]'))
+    r.onchange = () => { try { localStorage.setItem("ft-board", r.value); } catch {} pick(r.value); };
+  { /* the panel picked last time, so a reload doesn't fall back to the first card */
+    let saved = null; try { saved = localStorage.getItem("ft-board"); } catch {}
+    const r = saved && document.querySelector(`input[name="board"][value="${CSS.escape(saved)}"]`);
+    if (r) r.checked = true; }
+  pick(board());
+  installLog();
   diag();
   import("https://unpkg.com/tasmota-esp-web-tools@12.3.3/dist/web/install-button.js?module")
     .catch(e => { st.textContent = `The installer didn't load: ${e.message}`; st.className = "warn"; });
+
+  /* Install log: what was picked, what the installer found and which file it chose, kept in this browser
+     (localStorage) so a report made after a reload still has it. ESP Web Tools keeps no log of its own. */
+  function ilog() { try { return JSON.parse(localStorage.getItem("ft-install-log") || "[]"); } catch { return []; } }
+  function ilogAdd(t) {
+    const l = ilog(); l.push(`[${new Date().toISOString()}] ${t}`);
+    try { localStorage.setItem("ft-install-log", JSON.stringify(l.slice(-300))); } catch {}
+  }
+  window.ftInstallLog = ilog;
+  function installLog() {
+    go.addEventListener("click", () => {
+      const b = board();
+      ilogAdd(`Install pressed: ${NAMES[b] || b} (${b}), manifest ${$("btn").getAttribute("manifest")}, ${$("version").textContent}`);
+    });
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes)
+      if (n.localName === "ewt-install-dialog") watch(n); }).observe(document.body, { childList: true });
+    function watch(d) {
+      ilogAdd(`installer opened with manifest ${d.manifestPath}`);
+      let last = "", lastState = "", lastErr = "", step = -1;
+      const tick = () => {
+        const s = d._installState, e = window.esploader;
+        if (s) {
+          const pct = s.details?.percentage;
+          if (s.state === "writing" && typeof pct === "number") {   /* progress: every 25% only */
+            const k = Math.floor(pct / 25); if (k === step && lastState === "writing") return; step = k;
+          }
+          const err = s.details?.error ? ` | error ${s.details.error}: ${String(s.details.details?.message ?? s.details.details ?? "")}` : "";
+          const line = `${s.state}: ${s.message}`
+            + (s.chipFamily ? ` | chip ${s.chipFamily}${s.chipVariant ? " " + s.chipVariant : ""}` : "")
+            + (e && e.chipRevision != null ? ` revision ${e.chipRevision}` : "")
+            + (s.flashSize ? ` | flash ${s.flashSize}` : "")
+            + (s.build ? ` | build ${s.build.chipVariant || "any"}: ${s.build.parts.map(p => p.path).join(", ")}` : "")
+            + err;
+          if (line !== last) { ilogAdd(line); last = line; lastState = s.state; }
+        }
+        if (d._error && d._error !== lastErr) { ilogAdd(`installer error: ${d._error}`); lastErr = d._error; }
+      };
+      const t = setInterval(() => { tick(); if (!d.isConnected) { clearInterval(t); ilogAdd("installer closed"); } }, 200);
+    }
+  }
 
   /* Diagnose: the chip by esptool-js (the ROM's download mode), then the panel's console as text */
   function diag() {
@@ -343,6 +392,7 @@
       const dt = document.createElement("dt"), dd = document.createElement("dd");
       dt.textContent = k; dd.textContent = v; info.append(dt, dd); } };
     const busy = (on) => { b("dChip").disabled = on; b("dLog").disabled = on; b("dReset").disabled = !on; b("dStop").disabled = !on; };
+    if (ilog().length) b("dSave").disabled = false;   /* an install log alone is worth sending */
     if (!("serial" in navigator)) { b("dChip").disabled = b("dLog").disabled = true;
       out.textContent = "This browser has no Web Serial: use Chrome or Edge on a desktop."; return; }
     async function getPort() { if (!port) port = await navigator.serial.requestPort(); return port; }
@@ -385,10 +435,18 @@
         try { facts["Features"] = (await ld.chip.getChipFeatures(ld)).join(", "); } catch {}
         try { facts["MAC"] = await ld.chip.readMac(ld); } catch {}
         try { const id = await ld.readFlashId(); facts["Flash ID"] = "0x" + (id >>> 0).toString(16); } catch {}
-        const picked = document.querySelector('input[name="board"]:checked')?.value;
-        facts["Panel picked"] = NAMES[picked] || picked || "";
+        const picked = board();
+        facts["Panel selected now"] = NAMES[picked] || picked || "";
         const rev = parseInt((facts["Revision"] || "v0").slice(1)) * 100 + parseInt((facts["Revision"] || "v0.0").split(".")[1] || 0);
         if (picked === "jc1060p470" && rev >= 300) facts["Note"] = "Guition build is for ESP32-P4 before v3; this chip is v3";
+        try { /* the file the installer would write for this chip, by the same rule it uses */
+          const m = await (await fetch(`firmware/manifest-${picked}.json`, { cache: "no-store" })).json();
+          const v = rev >= 300 ? "rev300" : "rev0";
+          const bd = m.builds.find(x => x.chipVariant === v) || m.builds.find(x => !x.chipVariant);
+          facts["Build for this chip"] = bd ? bd.parts.map(p => p.path).join(", ") : `none: this panel's firmware doesn't take a ${v} chip`;
+        } catch {}
+        const n = ilog().filter(l => l.includes("Install pressed")).length;
+        facts["Installs logged here"] = n ? `${n} (in the report)` : "none in this browser";
         show();
         await ld.after("hard_reset");
         await tr.disconnect();
@@ -398,7 +456,9 @@
     };
     b("dSave").onclick = () => {
       const head = Object.entries({ "Ferrite Touch diagnostics": new Date().toISOString(), ...facts }).map(([k, v]) => `${k}: ${v}`).join("\n");
-      const blob = new Blob([head + "\n\n---- log ----\n" + log], { type: "text/plain" });
+      const il = ilog();
+      const blob = new Blob([head + "\n\n---- install log (this browser) ----\n" + (il.length ? il.join("\n") : "none")
+        + "\n\n---- log ----\n" + log], { type: "text/plain" });
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
       a.download = `ferrite-touch-diag-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);

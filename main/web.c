@@ -34,6 +34,8 @@
 #include "display.h"
 #include "radio.h"
 #include "head_core.h"
+#include "cJSON.h"
+#include "touchview.h"
 #include "sdkconfig.h"
 #include "wifi.h"
 #include "buttons.h"
@@ -45,6 +47,16 @@
 #include <arpa/inet.h>
 
 static const char *TAG = "web";
+
+/* A WebSocket handler sees the opening GET (it registers the browser then), and later frames. ESP-IDF up to 5.5.2
+ * called the handler for that GET; 5.5.5 doesn't (httpd_uri.c: "do not call the uri->handler"), only the
+ * post-handshake callback, so each handler is that callback too. Without it, /listen, /talk, /screen and /bridge
+ * open but never get a byte. */
+#ifdef CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT
+#define WS_OPEN(h) , .ws_post_handshake_cb = (h)
+#else
+#define WS_OPEN(h)
+#endif
 
 const char *head_reset_reason(void);
 const char *head_coprocessor_version(void);
@@ -657,8 +669,9 @@ static void iface_json(char *o, size_t n, int iface) {
         snprintf(o + strlen(o), n - strlen(o), "\"ssid\":\"%s\",\"rssi\":%d,\"enabled\":%s,\"running\":%s}",
                  ssid, rssi, wifi_enabled() ? "true" : "false", wifi_running() ? "true" : "false"); /* SSIDs: no quotes */
     } else {
-        snprintf(o + strlen(o), n - strlen(o), "\"link\":%s,\"mbps\":%d}", eth_link_up() ? "true" : "false",
-                 eth_speed_mbps());
+        /* present: false on boards without Ethernet (the page then hides it) */
+        snprintf(o + strlen(o), n - strlen(o), "\"present\":%s,\"link\":%s,\"mbps\":%d}",
+                 BOARD_HAS_ETH ? "true" : "false", eth_link_up() ? "true" : "false", eth_speed_mbps());
     }
 }
 
@@ -1042,10 +1055,223 @@ static esp_err_t h_ble_do(httpd_req_t *r) {
     return ESP_OK;
 }
 
+/* ---- the live view for the page (D2): the slots' cards, the state record and the band scope, from the same data
+ * the panel draws from. GET /radio.json; the page asks a few times a second. ---- */
+static const char *const CARD_KEYS[] = {"head", "state", "freq", "name", "mode", "tone", "shift", "power", "s"};
+
+static void card_json(cJSON *arr, int line) {
+    cJSON *c = cJSON_CreateObject();
+    char v[64];
+    if (hc_lv_token(line, 1, v, sizeof v) >= 0) cJSON_AddStringToObject(c, "slot", v);
+    for (size_t k = 0; k < sizeof CARD_KEYS / sizeof *CARD_KEYS; k++) {
+        if (hc_lv_value(line, CARD_KEYS[k], v, sizeof v) < 0) v[0] = 0;
+        cJSON_AddStringToObject(c, CARD_KEYS[k], v);
+    }
+    const char *nums[] = {"meter", "active", "rx", "scan"};
+    for (size_t k = 0; k < 4; k++) {
+        if (hc_lv_value(line, nums[k], v, sizeof v) < 0) v[0] = 0;
+        cJSON_AddNumberToObject(c, nums[k], atoi(v));
+    }
+    cJSON_AddItemToArray(arr, c);
+}
+
+static esp_err_t h_radio_json(httpd_req_t *r) {
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "connected", radio_connected());
+    cJSON_AddStringToObject(o, "status", radio_status());
+    cJSON *cards = cJSON_AddArrayToObject(o, "cards");
+    if (radio_live_ok()) {
+        radio_live_lock();
+        for (int i = hc_lv_find("card", 0); i >= 0; i = hc_lv_find("card", i + 1)) card_json(cards, i);
+        radio_live_unlock();
+    }
+    hc_state_t st;
+    if (radio_state(&st)) {
+        cJSON *j = cJSON_AddObjectToObject(o, "state");
+        cJSON_AddNumberToObject(j, "active", st.active);
+        cJSON_AddNumberToObject(j, "flags", st.flags);
+        cJSON_AddNumberToObject(j, "battery_pct", st.battery_pct);
+        cJSON *sl = cJSON_AddArrayToObject(j, "slots");
+        for (int i = 0; i < 3; i++) {
+            cJSON *x = cJSON_CreateObject();
+            cJSON_AddNumberToObject(x, "hz", st.slots[i].hz);
+            cJSON_AddNumberToObject(x, "flags", st.slots[i].flags);
+            cJSON_AddNumberToObject(x, "mode", st.slots[i].mode);
+            cJSON_AddNumberToObject(x, "power", st.slots[i].power);
+            cJSON_AddNumberToObject(x, "channel", st.slots[i].channel);
+            cJSON_AddNumberToObject(x, "zone", st.slots[i].zone);
+            cJSON_AddNumberToObject(x, "dbm", st.slots[i].has_signal ? st.slots[i].dbm : -200);
+            cJSON_AddStringToObject(x, "name", st.slots[i].name);
+            cJSON_AddItemToArray(sl, x);
+        }
+    }
+    static radio_scope_t sc; /* 0.4 KB: off the handler's stack (one server task) */
+    if (radio_scope_get(&sc)) {
+        cJSON *j = cJSON_AddObjectToObject(o, "scope");
+        cJSON_AddBoolToObject(j, "unsupported", sc.unsupported);
+        cJSON_AddNumberToObject(j, "flags", sc.flags);
+        cJSON_AddNumberToObject(j, "centre10", sc.centre10);
+        cJSON_AddNumberToObject(j, "step10", sc.step10);
+        cJSON_AddNumberToObject(j, "bars", sc.bars);
+        cJSON_AddNumberToObject(j, "per", sc.per);
+        cJSON_AddNumberToObject(j, "listen10", sc.listen10);
+        cJSON_AddNumberToObject(j, "sweeps", sc.sweeps);
+        cJSON_AddNumberToObject(j, "seq", sc.seq);
+        cJSON_AddStringToObject(j, "why", sc.why);
+        cJSON *lv = cJSON_AddArrayToObject(j, "levels"); /* dBm + 160 a group, 0 not reachable */
+        for (int i = 0; i < sc.nlevels; i++) cJSON_AddItemToArray(lv, cJSON_CreateNumber(sc.levels[i]));
+    }
+    char *t = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_sendstr(r, t ? t : "{}");
+    cJSON_free(t);
+    return ESP_OK;
+}
+
+/* POST /cmd, the body one line: the radio's text commands the panel itself may send (radio.c's allowlist: slot,
+ * set, dump, xb, choices; nothing that writes memory or keys the radio). Waits for the answer, 3 s at most. */
+/* one text command to the radio and its answer (the httpd task waits: one at a time). 0: not sent (403 sent) */
+static char s_ans[16384]; /* a dump is a few KB */
+static int run_cmd(httpd_req_t *r, const char *line, int *rc) {
+    bool dump = !strcmp(line, "dump");
+    int t = radio_cmd(line, dump ? "# Zones" : NULL);
+    if (!t) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, radio_connected() ? "not a command the panel sends" : "no radio");
+        return 0;
+    }
+    *rc = RC_PENDING;
+    s_ans[0] = 0;
+    for (int i = 0; i < (dump ? 160 : 60) && *rc == RC_PENDING; i++) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        *rc = radio_cmd_result(t, s_ans, sizeof s_ans);
+    }
+    return t;
+}
+static const char *rc_word(int rc) { return rc == RC_OK ? "ok" : rc == RC_REFUSED ? "refused" : rc == RC_GONE ? "busy" : "timeout"; }
+
+static esp_err_t h_cmd(httpd_req_t *r) {
+    if (!authorised(r)) return ESP_OK;
+    char line[129];
+    int n = r->content_len < sizeof line - 1 ? httpd_req_recv(r, line, r->content_len) : -1;
+    if (n <= 0) { httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "one command line in the body"); return ESP_OK; }
+    line[n] = 0;
+    line[strcspn(line, "\r\n")] = 0;
+    int rc;
+    if (!run_cmd(r, line, &rc)) return ESP_OK;
+    const char *ans = s_ans;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "result", rc_word(rc));
+    cJSON_AddStringToObject(o, "text", rc == RC_OK || rc == RC_REFUSED ? ans : "");
+    char *s2 = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, s2 ? s2 : "{}");
+    cJSON_free(s2);
+    return ESP_OK;
+}
+
+/* POST /radio/settings?op=list | op=choices&path=0+7+1+1: the radio's settings (its `dump`) and a setting's values
+ * (`choices`), parsed as the panel's Settings page does (touchview.c); changing one is /cmd's `set PATH VALUE` */
+static esp_err_t h_rsettings(httpd_req_t *r) {
+    if (!authorised(r)) return ESP_OK;
+    char q[96], op[12] = "", path[24] = "";
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) {
+        httpd_query_key_value(q, "op", op, sizeof op);
+        httpd_query_key_value(q, "path", path, sizeof path);
+    }
+    for (char *c = path; *c; c++) if (*c == '+') *c = ' ';
+    bool list = !strcmp(op, "list");
+    if (!list && (strcmp(op, "choices") || !path[0])) { httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "op=list|choices&path="); return ESP_OK; }
+    char line[48];
+    if (list) strcpy(line, "dump");
+    else snprintf(line, sizeof line, "choices %s", path);
+    int rc;
+    if (!run_cmd(r, line, &rc)) return ESP_OK;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "result", rc_word(rc));
+    if (rc != RC_OK) cJSON_AddStringToObject(o, "text", rc == RC_REFUSED ? s_ans : "");
+    else if (list) {
+        cJSON *a = cJSON_AddArrayToObject(o, "items");
+        char p[16], name[48], val[48];
+        bool note;
+        for (int i = 0; tvp_setting(s_ans, i, p, sizeof p, name, sizeof name, val, sizeof val, &note); i++) {
+            cJSON *it = cJSON_CreateObject();
+            cJSON_AddStringToObject(it, "path", p);
+            cJSON_AddStringToObject(it, "name", name);
+            cJSON_AddStringToObject(it, "val", val);
+            cJSON_AddBoolToObject(it, "radio", note);                       /* changes only on the radio */
+            cJSON_AddBoolToObject(it, "blocked", tvp_setting_blocked(p)); /* the panel leaves it to the radio */
+            cJSON_AddItemToArray(a, it);
+        }
+    } else {
+        char what[96], v[64];
+        bool now;
+        if (tvp_choice_typed(s_ans, what, sizeof what)) cJSON_AddStringToObject(o, "typed", what);
+        cJSON *a = cJSON_AddArrayToObject(o, "values");
+        for (int i = 0; tvp_choice(s_ans, i, v, sizeof v, &now); i++) {
+            cJSON *it = cJSON_CreateObject();
+            cJSON_AddStringToObject(it, "v", v);
+            cJSON_AddBoolToObject(it, "now", now);
+            cJSON_AddItemToArray(a, it);
+        }
+    }
+    char *s2 = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_type(r, "application/json");
+    httpd_resp_sendstr(r, s2 ? s2 : "{}");
+    cJSON_free(s2);
+    return ESP_OK;
+}
+
+/* POST /scope?op=start&centre10=&step10=&bars= | op=stop | op=read: the radio's band scope (LINK-84) */
+static esp_err_t h_scope(httpd_req_t *r) {
+    if (!authorised(r)) return ESP_OK;
+    char q[96], op[8] = "", a[16] = "", b[16] = "", c[16] = "";
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) {
+        httpd_query_key_value(q, "op", op, sizeof op);
+        httpd_query_key_value(q, "centre10", a, sizeof a);
+        httpd_query_key_value(q, "step10", b, sizeof b);
+        httpd_query_key_value(q, "bars", c, sizeof c);
+    }
+    if (!radio_connected()) { httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "no radio"); return ESP_OK; }
+    if (!strcmp(op, "start")) radio_scope_start(strtoul(a, NULL, 10), atoi(b), atoi(c));
+    else if (!strcmp(op, "stop")) radio_scope_stop();
+    else if (!strcmp(op, "read")) radio_scope_read();
+    else { httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "op=start|stop|read"); return ESP_OK; }
+    httpd_resp_sendstr(r, "ok\n");
+    return ESP_OK;
+}
+
+/* POST /tune?slot=0..2&hz=&active=1: tune a slot (the scope's tap), its mode kept */
+static esp_err_t h_tune(httpd_req_t *r) {
+    if (!authorised(r)) return ESP_OK;
+    char q[64], sl[4] = "", hz[16] = "", ac[4] = "";
+    if (httpd_req_get_url_query_str(r, q, sizeof q) == ESP_OK) {
+        httpd_query_key_value(q, "slot", sl, sizeof sl);
+        httpd_query_key_value(q, "hz", hz, sizeof hz);
+        httpd_query_key_value(q, "active", ac, sizeof ac);
+    }
+    int s = atoi(sl);
+    unsigned long f = strtoul(hz, NULL, 10);
+    if (s < 0 || s > 2 || f < 1000000UL || f > 1300000000UL) {
+        httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "slot=0..2, hz 1 MHz to 1.3 GHz");
+        return ESP_OK;
+    }
+    httpd_resp_sendstr(r, radio_tune(s, f, -1, ac[0] == '1') ? "ok\n" : "busy\n");
+    return ESP_OK;
+}
+
 static const httpd_uri_t URIS[] = {
     {.uri = "/", .method = HTTP_GET, .handler = h_root},
     {.uri = "/info", .method = HTTP_GET, .handler = h_info},
     {.uri = "/status", .method = HTTP_GET, .handler = h_status},
+    {.uri = "/radio.json", .method = HTTP_GET, .handler = h_radio_json},
+    {.uri = "/cmd", .method = HTTP_POST, .handler = h_cmd},
+    {.uri = "/scope", .method = HTTP_POST, .handler = h_scope},
+    {.uri = "/tune", .method = HTTP_POST, .handler = h_tune},
+    {.uri = "/radio/settings", .method = HTTP_POST, .handler = h_rsettings},
     {.uri = "/live", .method = HTTP_GET, .handler = h_live},
     {.uri = "/key", .method = HTTP_POST, .handler = h_key},
     {.uri = "/knob", .method = HTTP_POST, .handler = h_knob},
@@ -1081,9 +1307,9 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/ble/connect", .method = HTTP_POST, .handler = h_ble_do},
     {.uri = "/ble/disconnect", .method = HTTP_POST, .handler = h_ble_do},
     {.uri = "/ble/forget", .method = HTTP_POST, .handler = h_ble_do},
-    {.uri = "/listen", .method = HTTP_GET, .handler = h_listen, .is_websocket = true},
-    {.uri = "/talk", .method = HTTP_GET, .handler = h_talk, .is_websocket = true},
-    {.uri = "/screen", .method = HTTP_GET, .handler = h_screen, .is_websocket = true},
+    {.uri = "/listen", .method = HTTP_GET, .handler = h_listen, .is_websocket = true WS_OPEN(h_listen)},
+    {.uri = "/talk", .method = HTTP_GET, .handler = h_talk, .is_websocket = true WS_OPEN(h_talk)},
+    {.uri = "/screen", .method = HTTP_GET, .handler = h_screen, .is_websocket = true WS_OPEN(h_screen)},
 };
 
 /* the same pages and sockets on both servers; the Console relay (/bridge) on plain http only (Console's ws://) */
@@ -1092,14 +1318,14 @@ static void register_all(httpd_handle_t s, bool secure) {
     mcp_register(s);
     if (!secure) {
         httpd_uri_t ws = {.uri = "/bridge", .method = HTTP_GET, .handler = h_bridge, .is_websocket = true,
-                          .handle_ws_control_frames = true};
+                          .handle_ws_control_frames = true WS_OPEN(h_bridge)};
         httpd_register_uri_handler(s, &ws);
     }
 }
 
 void web_start(void) {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.max_uri_handlers = 48;
+    c.max_uri_handlers = 64;
     c.close_fn = sess_closed;
     c.stack_size = 8192;
     c.recv_wait_timeout = 10;
@@ -1126,7 +1352,7 @@ void web_start(void) {
     sc.servercert_len = strlen(cert) + 1;
     sc.prvtkey_pem = (const uint8_t *)key;
     sc.prvtkey_len = strlen(key) + 1;
-    sc.httpd.max_uri_handlers = 48;
+    sc.httpd.max_uri_handlers = 64;
     sc.httpd.close_fn = sess_closed;
     sc.httpd.stack_size = 10240;
     sc.httpd.recv_wait_timeout = 10;

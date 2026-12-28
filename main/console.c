@@ -1,4 +1,4 @@
-/* A tiny line console on the P4's USB-Serial/JTAG port (the USB-C we flash through):
+/* A tiny line console on the USB-C we flash through: the P4's USB-Serial/JTAG, or UART0 behind a USB-UART bridge:
  *   wifi <ssid> <password>    ssid may be "quoted" if it has spaces
  *   info | reboot | log-prev
  * On a board with no screen (board.h) it also stands in for the panel's own Settings, since only someone at the
@@ -10,7 +10,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdkconfig.h"
+#include "freertos/FreeRTOS.h"
+#if CONFIG_ESP_CONSOLE_UART
+#include "driver/uart.h" /* boards whose USB-C is a USB-UART bridge (Waveshare 7B): the console is on UART0 */
+#define CON_UART CONFIG_ESP_CONSOLE_UART_NUM
+static int con_read(uint8_t *c) { return uart_read_bytes(CON_UART, c, 1, portMAX_DELAY); }
+static void con_write(const char *s, size_t n) { uart_write_bytes(CON_UART, s, n); }
+static void con_init(void) {
+    if (!uart_is_driver_installed(CON_UART)) uart_driver_install(CON_UART, 256, 0, 0, NULL, 0);
+}
+#else
 #include "driver/usb_serial_jtag.h"
+static int con_read(uint8_t *c) { return usb_serial_jtag_read_bytes(c, 1, portMAX_DELAY); }
+static void con_write(const char *s, size_t n) { usb_serial_jtag_write_bytes(s, n, pdMS_TO_TICKS(100)); }
+static void con_init(void) {
+    if (!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t c = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        usb_serial_jtag_driver_install(&c);
+    }
+}
+#endif
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -43,7 +63,7 @@ static char *word(char **p) {
 }
 
 #if !BOARD_HAS_DISPLAY
-static void say(const char *s) { usb_serial_jtag_write_bytes(s, strlen(s), pdMS_TO_TICKS(100)); }
+static void say(const char *s) { con_write(s, strlen(s)); }
 static int on_off(char *v) { return !v ? -1 : !strcmp(v, "on") ? 1 : !strcmp(v, "off") ? 0 : -1; }
 #endif
 
@@ -93,7 +113,7 @@ static void task(void *arg) {
     size_t n = 0;
     for (;;) {
         uint8_t c;
-        if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) continue;
+        if (con_read(&c) != 1) continue;
         if (c == '\r' || c == '\n') {
             line[n] = 0;
             if (n) run(line);
@@ -105,9 +125,6 @@ static void task(void *arg) {
 }
 
 void console_start(void) {
-    if (!usb_serial_jtag_is_driver_installed()) {
-        usb_serial_jtag_driver_config_t c = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-        usb_serial_jtag_driver_install(&c);
-    }
+    con_init();
     xTaskCreate(task, "console", 4096, NULL, 2, NULL);
 }

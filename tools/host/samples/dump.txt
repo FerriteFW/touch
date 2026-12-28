@@ -1,0 +1,24 @@
+# Ferrite dump v1, firmware 0.9.15
+# Settings not listed are at their defaults
+set 0 1 1 A+B                   # Watch
+set 0 1 2 5 s                   # Resume
+set 0 1 3 Every 2 s             # Priority check
+set 0 2 4 Name                  # Channel shows
+set 0 2 5 50 km                 # Local zone
+set 0 4 3 On                    # DTMF decode
+set 0 4 4 On                    # Popups
+set 0 4 5 On                    # Weather alerts
+set 0 5 3 Off                   # APRS mode
+set 0 5 4 144.390               # Frequency
+set 0 6 1 Auto                  # GPS
+set 0 6 3 DDM                   # Coordinates
+set 0 7 1 1 Dark                # Theme
+set 0 7 5 1 On                  # Key beep
+set 0 8 1 120 s                 # Timeout
+set 0 8 2 Off                   # VOX
+set 0 8 3 8                     # Mic gain
+set 0 8 7 Off                   # Busy lockout default
+# 0 9 4 Region: North America (changes only on the radio)
+# 0 8 6 Callsign: VA7XXX (set on the radio)
+# Zones (a channel's zone=N is one of these)
+zone 1 "Local"

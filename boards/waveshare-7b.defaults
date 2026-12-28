@@ -3,3 +3,7 @@
 CONFIG_RM08HEAD_BOARD_WAVESHARE_7B=y
 # ESP32-P4 v3 silicon (Waveshare's own image needs v3.0 or later), unlike the Guition's pre-v3
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n
+# Console on UART0 (GPIO37/38, the board's CH343 USB-C): the 7B doesn't bring out the P4's USB-Serial/JTAG, and with
+# the console there the ESP-IDF v5.5.5 bootloader hangs on P4 v3.2 (eco7). Same cable as the web installer.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=n

@@ -89,3 +89,36 @@ int radio_speaker_off_state(void);
  * while pushes keep coming (3 s); the radio plays it only during a remote key-up. */
 void radio_talk_push(const uint8_t *pcm, size_t n);
 bool radio_talk_ready(void);
+
+/* The pages' line commands (LINK-34) through the panel's allowlist (radio.c cmd_allowed): slot, set, get, xb, dump.
+ * One at a time: a new one ends the last. The whole answer, its MORE pages joined (until stop_at appears, if given).
+ * radio_cmd: a ticket, 0 refused here or no radio. radio_cmd_result: RC_* and the text (the answer, or why not). */
+enum { RC_PENDING = -1, RC_OK = 0, RC_REFUSED = 1, RC_GONE = 2 };
+int radio_cmd(const char *line, const char *stop_at);
+int radio_cmd_result(int ticket, char *out, size_t cap);
+
+/* The band scope (LINK-84, Ferrite after 0.9.18): the radio's own scope screen opened, changed and closed from the
+ * panel, its sweeps pushed here. Values in 10 Hz as on the link; 0 keeps one (a centre of 0 when it isn't running:
+ * the active slot's). It mutes the active slot's receiver while it runs, and closes 10 s after the panel goes quiet. */
+#define RADIO_SCOPE_MAX 255
+enum { RADIO_SCOPE_RUNNING = 1, RADIO_SCOPE_LISTENING = 2, RADIO_SCOPE_OPEN = 4, RADIO_SCOPE_YOURS = 8 };
+typedef struct {
+    bool known;          /* the radio answered or pushed the head */
+    bool unsupported;    /* its Ferrite has no SCOPE message */
+    uint8_t flags;       /* RADIO_SCOPE_* */
+    uint32_t centre10;   /* while it isn't running: what it would start with (0: the active slot's) */
+    uint16_t step10;
+    uint8_t bars, dwell; /* bars in a sweep; the time on each, 0.1 ms */
+    uint32_t listen10;   /* the frequency listened to, 0 while sweeping */
+    uint8_t levels[RADIO_SCOPE_MAX]; /* the last whole sweep: dBm + 160 a group, 0 not reachable */
+    int nlevels;
+    uint8_t per;         /* bars in a group (a thinned sweep keeps each group's strongest) */
+    unsigned sweeps;     /* whole sweeps received */
+    unsigned refusals;   /* bumps with each refusal (why says it) */
+    char why[96];
+    unsigned seq;        /* bumps on any change */
+} radio_scope_t;
+void radio_scope_start(uint32_t centre10, uint16_t step10, uint8_t bars); /* opens it, or changes the one we have */
+void radio_scope_stop(void);
+void radio_scope_read(void);
+bool radio_scope_get(radio_scope_t *out); /* a copy; false: nothing known yet */
